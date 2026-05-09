@@ -248,7 +248,7 @@ async def accept_proposal(
         other.status = "CANCELADA"
 
     # Generate OS code
-    ano = datetime.now(timezone.utc).year
+    ano = datetime.utcnow().year
     seq_result = await db.execute(
         select(func.count()).select_from(OrdemServico)
     )

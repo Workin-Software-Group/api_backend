@@ -79,7 +79,7 @@ async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
     if not user.is_ativo:
         return error_response("ACCOUNT_INACTIVE", "Conta inativa", status_code=403)
 
-    user.ultimo_login = datetime.now(timezone.utc)
+    user.ultimo_login = datetime.utcnow()
     await db.commit()
 
     access_token = create_access_token(user.id)
