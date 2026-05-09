@@ -129,7 +129,7 @@ async def start_order(
         return error_response("INVALID_STATUS", "Ordem não pode ser iniciada neste status", status_code=400)
 
     order.status = "EM_ANDAMENTO"
-    order.data_inicio = datetime.now(timezone.utc)
+    order.data_inicio = datetime.utcnow()
     await db.commit()
     return success_response(_order_to_dict(order))
 
@@ -154,7 +154,7 @@ async def complete_order(
         return error_response("INVALID_STATUS", "Ordem não pode ser concluída neste status", status_code=400)
 
     order.status = "CONCLUIDO"
-    order.data_fim = datetime.now(timezone.utc)
+    order.data_fim = datetime.utcnow()
     await db.commit()
     return success_response(_order_to_dict(order))
 

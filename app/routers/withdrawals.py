@@ -57,7 +57,7 @@ async def create_withdrawal(
         )
 
     # Check daily limit
-    today = datetime.now(timezone.utc).date()
+    today = datetime.utcnow().date()
     daily_result = await db.execute(
         select(func.sum(Saque.valor)).where(
             Saque.usuario_id == current_user.id,

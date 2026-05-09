@@ -162,7 +162,7 @@ async def get_available_slots(prestador_id: str, db: AsyncSession = Depends(get_
     blocks_result = await db.execute(
         select(BloqueioAgenda).where(
             BloqueioAgenda.prestador_id == prestador_id,
-            BloqueioAgenda.fim >= datetime.now(timezone.utc),
+            BloqueioAgenda.fim >= datetime.utcnow(),
         )
     )
     blocks = blocks_result.scalars().all()

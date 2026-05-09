@@ -267,7 +267,7 @@ async def get_metrics(
     admin: Usuario = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    now = datetime.now(timezone.utc)
+    now = datetime.utcnow()
     mes_passado = now - timedelta(days=30)
 
     # Active users

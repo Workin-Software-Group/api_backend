@@ -160,7 +160,7 @@ async def resolve_dispute(
     disputa.percentual_cliente = body.percentual_cliente
     disputa.observacao = body.observacao
     disputa.resolvido_por = admin.id
-    disputa.resolvido_em = datetime.now(timezone.utc)
+    disputa.resolvido_em = datetime.utcnow()
 
     # Update order status
     order_result = await db.execute(select(OrdemServico).where(OrdemServico.id == disputa.ordem_servico_id))
