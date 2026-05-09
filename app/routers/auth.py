@@ -12,6 +12,7 @@ from app.schemas.auth import (
     ForgotPasswordRequest, ResetPasswordRequest, LoginResponse, UsuarioBasico,
 )
 from app.core.responses import success_response, error_response
+from app.core.email import send_reset_password_email
 from jose import JWTError
 import secrets
 
@@ -153,8 +154,7 @@ async def forgot_password(body: ForgotPasswordRequest, db: AsyncSession = Depend
     if user:
         reset_token = secrets.token_urlsafe(32)
         await redis_client.setex(f"reset:{reset_token}", 3600, user.id)
-        # In production: send email with reset link containing reset_token
-        # send_reset_email(user.email, reset_token)
+        await send_reset_password_email(to=user.email, token=reset_token)
 
     return success_response({"message": "Se o e-mail existir, você receberá as instruções em breve"})
 

@@ -21,6 +21,11 @@ class Settings(BaseSettings):
     AWS_REGION: str = "auto"
     STORAGE_DOMAIN: str = "http://localhost:8000"
 
+    # E-mail (Resend — https://resend.com)
+    RESEND_API_KEY: str = ""
+    EMAIL_FROM: str = "noreply@workin.com.br"
+    APP_URL: str = "http://localhost:3000"   # URL do app Flutter/Web (deep link de reset)
+
     # Gateways — opcional em dev
     STRIPE_SECRET_KEY: str = ""
     MERCADOPAGO_ACCESS_TOKEN: str = ""
