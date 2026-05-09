@@ -1,0 +1,19 @@
+from pydantic import BaseModel
+from typing import Optional
+from decimal import Decimal
+
+
+class UpdateProviderRequest(BaseModel):
+    descricao: Optional[str] = None
+    is_ativo: Optional[bool] = None
+
+
+class ProviderResponse(BaseModel):
+    id: str
+    descricao: Optional[str]
+    avaliacao: Decimal
+    total_avaliacoes: int
+    total_servicos: int
+    taxa_cancelamento: Decimal
+    tempo_resposta_minutos: int
+    is_ativo: bool

@@ -1,0 +1,236 @@
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
+from typing import Optional
+from datetime import datetime, timezone
+from app.core.database import get_db
+from app.core.dependencies import get_current_user
+from app.models.models import Usuario, Prestador, OrdemServico, Carteira, MovimentoCarteira, Transacao
+from app.schemas.orders import ScheduleOrderRequest, CancelOrderRequest
+from app.core.responses import success_response, error_response
+from app.core.config import settings
+
+router = APIRouter()
+
+
+def _order_to_dict(o: OrdemServico) -> dict:
+    return {
+        "id": o.id,
+        "codigo_os": o.codigo_os,
+        "status": o.status,
+        "valor_final": float(o.valor_final) if o.valor_final else None,
+        "data_agendada": o.data_agendada.isoformat() if o.data_agendada else None,
+        "data_inicio": o.data_inicio.isoformat() if o.data_inicio else None,
+        "data_fim": o.data_fim.isoformat() if o.data_fim else None,
+        "cliente_id": o.cliente_id,
+        "prestador_id": o.prestador_id,
+        "criado_em": o.criado_em.isoformat() if o.criado_em else None,
+    }
+
+
+@router.get("")
+async def list_orders(
+    status: Optional[str] = Query(None),
+    limit: int = Query(20, le=100),
+    cursor: Optional[str] = Query(None),
+    current_user: Usuario = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    pres_result = await db.execute(select(Prestador).where(Prestador.usuario_id == current_user.id))
+    prestador = pres_result.scalar_one_or_none()
+
+    if prestador and current_user.tipo_usuario in ("PRESTADOR", "AMBOS"):
+        query = select(OrdemServico).where(OrdemServico.prestador_id == prestador.id)
+    else:
+        query = select(OrdemServico).where(OrdemServico.cliente_id == current_user.id)
+
+    if status:
+        query = query.where(OrdemServico.status == status)
+    if cursor:
+        query = query.where(OrdemServico.criado_em < cursor)
+
+    query = query.order_by(OrdemServico.criado_em.desc()).limit(limit + 1)
+    result = await db.execute(query)
+    items = result.scalars().all()
+
+    has_more = len(items) > limit
+    page = items[:limit]
+    next_cursor = page[-1].criado_em.isoformat() if has_more and page else None
+
+    return success_response(
+        [_order_to_dict(o) for o in page],
+        meta={"has_more": has_more, "next_cursor": next_cursor},
+    )
+
+
+@router.get("/{order_id}")
+async def get_order(
+    order_id: str,
+    current_user: Usuario = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(select(OrdemServico).where(OrdemServico.id == order_id))
+    order = result.scalar_one_or_none()
+    if not order:
+        return error_response("NOT_FOUND", "Ordem de serviço não encontrada", status_code=404)
+
+    pres_result = await db.execute(select(Prestador).where(Prestador.usuario_id == current_user.id))
+    prestador = pres_result.scalar_one_or_none()
+    is_owner = order.cliente_id == current_user.id or (prestador and order.prestador_id == prestador.id)
+    if not is_owner:
+        return error_response("FORBIDDEN", "Acesso negado", status_code=403)
+
+    return success_response(_order_to_dict(order))
+
+
+@router.patch("/{order_id}/schedule")
+async def schedule_order(
+    order_id: str,
+    body: ScheduleOrderRequest,
+    current_user: Usuario = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(select(OrdemServico).where(OrdemServico.id == order_id))
+    order = result.scalar_one_or_none()
+    if not order:
+        return error_response("NOT_FOUND", "Ordem de serviço não encontrada", status_code=404)
+
+    pres_result = await db.execute(select(Prestador).where(Prestador.usuario_id == current_user.id))
+    prestador = pres_result.scalar_one_or_none()
+    if not prestador or order.prestador_id != prestador.id:
+        return error_response("FORBIDDEN", "Apenas o prestador pode agendar", status_code=403)
+
+    if order.status != "AGUARDANDO_PAGAMENTO":
+        return error_response("INVALID_STATUS", "Ordem não pode ser agendada neste status", status_code=400)
+
+    order.data_agendada = body.data_agendada
+    order.status = "AGENDADO"
+    await db.commit()
+    return success_response(_order_to_dict(order))
+
+
+@router.patch("/{order_id}/start")
+async def start_order(
+    order_id: str,
+    current_user: Usuario = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(select(OrdemServico).where(OrdemServico.id == order_id))
+    order = result.scalar_one_or_none()
+    if not order:
+        return error_response("NOT_FOUND", "Ordem de serviço não encontrada", status_code=404)
+
+    pres_result = await db.execute(select(Prestador).where(Prestador.usuario_id == current_user.id))
+    prestador = pres_result.scalar_one_or_none()
+    if not prestador or order.prestador_id != prestador.id:
+        return error_response("FORBIDDEN", "Apenas o prestador pode iniciar a OS", status_code=403)
+
+    if order.status != "AGENDADO":
+        return error_response("INVALID_STATUS", "Ordem não pode ser iniciada neste status", status_code=400)
+
+    order.status = "EM_ANDAMENTO"
+    order.data_inicio = datetime.now(timezone.utc)
+    await db.commit()
+    return success_response(_order_to_dict(order))
+
+
+@router.patch("/{order_id}/complete")
+async def complete_order(
+    order_id: str,
+    current_user: Usuario = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(select(OrdemServico).where(OrdemServico.id == order_id))
+    order = result.scalar_one_or_none()
+    if not order:
+        return error_response("NOT_FOUND", "Ordem de serviço não encontrada", status_code=404)
+
+    pres_result = await db.execute(select(Prestador).where(Prestador.usuario_id == current_user.id))
+    prestador = pres_result.scalar_one_or_none()
+    if not prestador or order.prestador_id != prestador.id:
+        return error_response("FORBIDDEN", "Apenas o prestador pode marcar como concluída", status_code=403)
+
+    if order.status != "EM_ANDAMENTO":
+        return error_response("INVALID_STATUS", "Ordem não pode ser concluída neste status", status_code=400)
+
+    order.status = "CONCLUIDO"
+    order.data_fim = datetime.now(timezone.utc)
+    await db.commit()
+    return success_response(_order_to_dict(order))
+
+
+@router.patch("/{order_id}/approve")
+async def approve_order(
+    order_id: str,
+    current_user: Usuario = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(select(OrdemServico).where(OrdemServico.id == order_id))
+    order = result.scalar_one_or_none()
+    if not order:
+        return error_response("NOT_FOUND", "Ordem de serviço não encontrada", status_code=404)
+
+    if order.cliente_id != current_user.id:
+        return error_response("FORBIDDEN", "Apenas o cliente pode aprovar", status_code=403)
+
+    if order.status != "CONCLUIDO":
+        return error_response("INVALID_STATUS", "Ordem não pode ser aprovada neste status", status_code=400)
+
+    order.status = "FINALIZADO"
+    order.cliente_aprovou = True
+
+    # Release escrow: credit provider wallet
+    valor_plataforma = float(order.valor_final or 0) * settings.PLATFORM_FEE_PERCENT / 100
+    valor_prestador = float(order.valor_final or 0) - valor_plataforma
+
+    # Find provider's wallet via usuario
+    pres_result = await db.execute(select(Prestador).where(Prestador.id == order.prestador_id))
+    prestador = pres_result.scalar_one_or_none()
+    if prestador:
+        wallet_result = await db.execute(select(Carteira).where(Carteira.usuario_id == prestador.usuario_id))
+        wallet = wallet_result.scalar_one_or_none()
+        if wallet:
+            novo_saldo = float(wallet.saldo or 0) + valor_prestador
+            wallet.saldo = novo_saldo
+            wallet.saldo_bloqueado = max(0, float(wallet.saldo_bloqueado or 0) - valor_prestador)
+
+            movimento = MovimentoCarteira(
+                carteira_id=wallet.id,
+                tipo="LIBERACAO_ESCROW",
+                valor=valor_prestador,
+                saldo_apos=novo_saldo,
+                descricao=f"Liberação OS {order.codigo_os}",
+            )
+            db.add(movimento)
+
+    await db.commit()
+    return success_response(_order_to_dict(order))
+
+
+@router.patch("/{order_id}/cancel")
+async def cancel_order(
+    order_id: str,
+    body: CancelOrderRequest,
+    current_user: Usuario = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(select(OrdemServico).where(OrdemServico.id == order_id))
+    order = result.scalar_one_or_none()
+    if not order:
+        return error_response("NOT_FOUND", "Ordem de serviço não encontrada", status_code=404)
+
+    pres_result = await db.execute(select(Prestador).where(Prestador.usuario_id == current_user.id))
+    prestador = pres_result.scalar_one_or_none()
+
+    is_client = order.cliente_id == current_user.id
+    is_provider = prestador and order.prestador_id == prestador.id
+
+    if not is_client and not is_provider:
+        return error_response("FORBIDDEN", "Acesso negado", status_code=403)
+
+    if order.status not in ("AGUARDANDO_PAGAMENTO", "AGENDADO"):
+        return error_response("INVALID_STATUS", "Ordem não pode ser cancelada neste status", status_code=400)
+
+    order.status = "CANCELADO"
+    await db.commit()
+    return success_response(_order_to_dict(order))

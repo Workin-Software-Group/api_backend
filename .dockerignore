@@ -1,0 +1,49 @@
+# Ambientes virtuais
+venv/
+.venv/
+env/
+.env/
+
+# Cache Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+
+# Variáveis de ambiente (nunca incluir no build)
+.env
+.env.*
+!.env.example
+
+# Testes e coverage
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Git
+.git/
+.gitignore
+
+# Logs
+logs/
+*.log
+
+# Documentação
+README.md
+docs/
+
+# Migrations desnecessárias no build (Alembic roda separado)
+alembic/versions/
+
+# Outros
+.DS_Store
+Thumbs.db
+nginx/certs/

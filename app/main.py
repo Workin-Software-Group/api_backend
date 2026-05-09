@@ -1,0 +1,67 @@
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from app.core.config import settings
+from app.routers import (
+    auth, users, addresses, providers, categories, services,
+    portfolio, requests, proposals, orders, chats, reviews,
+    transactions, wallet, withdrawals, bank_accounts, schedule,
+    disputes, kyc, notifications, admin,
+)
+
+app = FastAPI(
+    title="Workin API",
+    version="1.0.0",
+    description="API da plataforma Workin de serviços",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.CORS_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.exception_handler(Exception)
+async def generic_exception_handler(request: Request, exc: Exception):
+    if hasattr(exc, "detail") and isinstance(exc.detail, dict):
+        return JSONResponse(status_code=exc.status_code, content={"error": exc.detail})
+    if hasattr(exc, "status_code"):
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"error": {"code": "ERROR", "message": str(exc.detail)}},
+        )
+    return JSONResponse(
+        status_code=500,
+        content={"error": {"code": "INTERNAL_ERROR", "message": "Erro interno do servidor"}},
+    )
+
+
+app.include_router(auth.router, prefix="/api/v1/auth", tags=["Auth"])
+app.include_router(users.router, prefix="/api/v1/users", tags=["Usuários"])
+app.include_router(addresses.router, prefix="/api/v1/addresses", tags=["Endereços"])
+app.include_router(providers.router, prefix="/api/v1/providers", tags=["Prestadores"])
+app.include_router(categories.router, prefix="/api/v1/categories", tags=["Categorias"])
+app.include_router(services.router, prefix="/api/v1/services", tags=["Serviços"])
+app.include_router(portfolio.router, prefix="/api/v1", tags=["Portfólio"])
+app.include_router(requests.router, prefix="/api/v1/requests", tags=["Solicitações"])
+app.include_router(proposals.router, prefix="/api/v1/proposals", tags=["Propostas"])
+app.include_router(orders.router, prefix="/api/v1/orders", tags=["Ordens de Serviço"])
+app.include_router(chats.router, prefix="/api/v1", tags=["Chat"])
+app.include_router(reviews.router, prefix="/api/v1/reviews", tags=["Avaliações"])
+app.include_router(transactions.router, prefix="/api/v1/transactions", tags=["Financeiro"])
+app.include_router(wallet.router, prefix="/api/v1/wallet", tags=["Carteira"])
+app.include_router(withdrawals.router, prefix="/api/v1/withdrawals", tags=["Saques"])
+app.include_router(bank_accounts.router, prefix="/api/v1/bank-accounts", tags=["Contas Bancárias"])
+app.include_router(schedule.router, prefix="/api/v1/schedule", tags=["Agenda"])
+app.include_router(disputes.router, prefix="/api/v1/disputes", tags=["Disputas"])
+app.include_router(kyc.router, prefix="/api/v1/kyc", tags=["KYC"])
+app.include_router(notifications.router, prefix="/api/v1/notifications", tags=["Notificações"])
+app.include_router(admin.router, prefix="/api/v1/admin", tags=["Admin"])
+
+
+@app.get("/health", tags=["Health"])
+async def health_check():
+    return {"status": "ok"}

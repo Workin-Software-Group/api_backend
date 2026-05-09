@@ -1,0 +1,154 @@
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select, func
+from typing import Optional
+from datetime import datetime, timezone
+from app.core.database import get_db
+from app.core.dependencies import get_current_user
+from app.core.config import settings
+from app.models.models import Usuario, Carteira, MovimentoCarteira, ContaBancaria, Saque, Verificacao
+from app.schemas.withdrawals import WithdrawalCreate
+from app.core.responses import success_response, error_response
+
+router = APIRouter()
+
+
+def _saque_to_dict(s: Saque) -> dict:
+    return {
+        "id": s.id,
+        "valor": float(s.valor) if s.valor else None,
+        "status": s.status,
+        "conta_bancaria_id": s.conta_bancaria_id,
+        "codigo_transferencia": s.codigo_transferencia,
+        "solicitado_em": s.solicitado_em.isoformat() if s.solicitado_em else None,
+        "processado_em": s.processado_em.isoformat() if s.processado_em else None,
+    }
+
+
+async def _check_kyc(user_id: str, db: AsyncSession) -> bool:
+    result = await db.execute(
+        select(Verificacao).where(
+            Verificacao.usuario_id == user_id, Verificacao.status == "APROVADO"
+        )
+    )
+    return result.scalar_one_or_none() is not None
+
+
+@router.post("", status_code=201)
+async def create_withdrawal(
+    body: WithdrawalCreate,
+    current_user: Usuario = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if not await _check_kyc(current_user.id, db):
+        return error_response("KYC_REQUIRED", "Verificação de identidade necessária", status_code=403)
+
+    if body.valor < settings.MIN_WITHDRAWAL_AMOUNT:
+        return error_response(
+            "MIN_AMOUNT",
+            f"Valor mínimo de saque é R$ {settings.MIN_WITHDRAWAL_AMOUNT:.2f}",
+            status_code=400,
+        )
+    if body.valor > settings.MAX_WITHDRAWAL_AMOUNT:
+        return error_response(
+            "MAX_AMOUNT",
+            f"Valor máximo de saque é R$ {settings.MAX_WITHDRAWAL_AMOUNT:.2f}",
+            status_code=400,
+        )
+
+    # Check daily limit
+    today = datetime.now(timezone.utc).date()
+    daily_result = await db.execute(
+        select(func.sum(Saque.valor)).where(
+            Saque.usuario_id == current_user.id,
+            Saque.status.in_(["SOLICITADO", "EM_PROCESSAMENTO", "CONCLUIDO"]),
+            func.date(Saque.solicitado_em) == today,
+        )
+    )
+    daily_total = float(daily_result.scalar() or 0)
+    if daily_total + body.valor > settings.DAILY_WITHDRAWAL_LIMIT:
+        return error_response(
+            "DAILY_LIMIT_EXCEEDED",
+            f"Limite diário de R$ {settings.DAILY_WITHDRAWAL_LIMIT:.2f} atingido",
+            status_code=400,
+        )
+
+    # Validate bank account ownership
+    account_result = await db.execute(
+        select(ContaBancaria).where(
+            ContaBancaria.id == body.conta_bancaria_id,
+            ContaBancaria.usuario_id == current_user.id,
+        )
+    )
+    account = account_result.scalar_one_or_none()
+    if not account:
+        return error_response("NOT_FOUND", "Conta bancária não encontrada", status_code=404)
+
+    # Check wallet balance
+    wallet_result = await db.execute(select(Carteira).where(Carteira.usuario_id == current_user.id))
+    wallet = wallet_result.scalar_one_or_none()
+    if not wallet or float(wallet.saldo or 0) < body.valor:
+        return error_response("INSUFFICIENT_BALANCE", "Saldo insuficiente", status_code=400)
+
+    # Deduct from wallet
+    wallet.saldo = float(wallet.saldo or 0) - body.valor
+    novo_saldo = float(wallet.saldo)
+
+    movimento = MovimentoCarteira(
+        carteira_id=wallet.id,
+        tipo="SAQUE",
+        valor=-body.valor,
+        saldo_apos=novo_saldo,
+        descricao=f"Saque para conta {account.banco} ag {account.agencia}",
+    )
+    db.add(movimento)
+
+    saque = Saque(
+        usuario_id=current_user.id,
+        conta_bancaria_id=body.conta_bancaria_id,
+        valor=body.valor,
+        status="SOLICITADO",
+    )
+    db.add(saque)
+    await db.commit()
+    await db.refresh(saque)
+    return success_response(_saque_to_dict(saque), status_code=201)
+
+
+@router.get("")
+async def list_withdrawals(
+    limit: int = Query(20, le=100),
+    cursor: Optional[str] = Query(None),
+    current_user: Usuario = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    query = select(Saque).where(Saque.usuario_id == current_user.id)
+    if cursor:
+        query = query.where(Saque.solicitado_em < cursor)
+    query = query.order_by(Saque.solicitado_em.desc()).limit(limit + 1)
+
+    result = await db.execute(query)
+    items = result.scalars().all()
+    has_more = len(items) > limit
+    page = items[:limit]
+    next_cursor = page[-1].solicitado_em.isoformat() if has_more and page else None
+
+    return success_response(
+        [_saque_to_dict(s) for s in page],
+        meta={"has_more": has_more, "next_cursor": next_cursor},
+    )
+
+
+@router.get("/{withdrawal_id}")
+async def get_withdrawal(
+    withdrawal_id: str,
+    current_user: Usuario = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(
+        select(Saque).where(Saque.id == withdrawal_id, Saque.usuario_id == current_user.id)
+    )
+    saque = result.scalar_one_or_none()
+    if not saque:
+        return error_response("NOT_FOUND", "Saque não encontrado", status_code=404)
+    return success_response(_saque_to_dict(saque))

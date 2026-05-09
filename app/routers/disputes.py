@@ -1,0 +1,172 @@
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
+from typing import Optional
+from datetime import datetime, timezone
+from app.core.database import get_db
+from app.core.dependencies import get_current_user, get_current_admin
+from app.models.models import Usuario, Prestador, OrdemServico, Disputa
+from app.schemas.disputes import DisputeCreate, DisputeResolve
+from app.core.responses import success_response, error_response
+
+router = APIRouter()
+
+
+def _disputa_to_dict(d: Disputa) -> dict:
+    return {
+        "id": d.id,
+        "ordem_servico_id": d.ordem_servico_id,
+        "aberto_por": d.aberto_por,
+        "motivo": d.motivo,
+        "status": d.status,
+        "resolucao": d.resolucao,
+        "percentual_cliente": float(d.percentual_cliente) if d.percentual_cliente else None,
+        "observacao": d.observacao,
+        "criado_em": d.criado_em.isoformat() if d.criado_em else None,
+        "resolvido_em": d.resolvido_em.isoformat() if d.resolvido_em else None,
+    }
+
+
+@router.post("", status_code=201)
+async def create_dispute(
+    body: DisputeCreate,
+    current_user: Usuario = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    order_result = await db.execute(select(OrdemServico).where(OrdemServico.id == body.ordem_servico_id))
+    order = order_result.scalar_one_or_none()
+    if not order:
+        return error_response("NOT_FOUND", "Ordem de serviço não encontrada", status_code=404)
+
+    pres_result = await db.execute(select(Prestador).where(Prestador.usuario_id == current_user.id))
+    prestador = pres_result.scalar_one_or_none()
+
+    is_client = order.cliente_id == current_user.id
+    is_provider = prestador and order.prestador_id == prestador.id
+
+    if not is_client and not is_provider:
+        return error_response("FORBIDDEN", "Acesso negado", status_code=403)
+
+    if order.status not in ("EM_ANDAMENTO", "CONCLUIDO"):
+        return error_response("INVALID_STATUS", "Disputa só pode ser aberta em ordens em andamento ou concluídas", status_code=400)
+
+    # Check for existing open dispute
+    existing = await db.execute(
+        select(Disputa).where(
+            Disputa.ordem_servico_id == body.ordem_servico_id,
+            Disputa.status.in_(["ABERTA", "EM_ANALISE"]),
+        )
+    )
+    if existing.scalar_one_or_none():
+        return error_response("DISPUTE_EXISTS", "Já existe uma disputa aberta para esta ordem", status_code=409)
+
+    disputa = Disputa(
+        ordem_servico_id=body.ordem_servico_id,
+        aberto_por=current_user.id,
+        motivo=body.motivo,
+        status="ABERTA",
+    )
+    db.add(disputa)
+    order.status = "EM_DISPUTA"
+    await db.commit()
+    await db.refresh(disputa)
+    return success_response(_disputa_to_dict(disputa), status_code=201)
+
+
+@router.get("")
+async def list_disputes(
+    status: Optional[str] = Query(None),
+    limit: int = Query(20, le=100),
+    cursor: Optional[str] = Query(None),
+    current_user: Usuario = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    pres_result = await db.execute(select(Prestador).where(Prestador.usuario_id == current_user.id))
+    prestador = pres_result.scalar_one_or_none()
+
+    if prestador:
+        order_ids_q = select(OrdemServico.id).where(
+            (OrdemServico.cliente_id == current_user.id) | (OrdemServico.prestador_id == prestador.id)
+        )
+    else:
+        order_ids_q = select(OrdemServico.id).where(OrdemServico.cliente_id == current_user.id)
+
+    query = select(Disputa).where(Disputa.ordem_servico_id.in_(order_ids_q))
+    if status:
+        query = query.where(Disputa.status == status)
+    if cursor:
+        query = query.where(Disputa.criado_em < cursor)
+    query = query.order_by(Disputa.criado_em.desc()).limit(limit + 1)
+
+    result = await db.execute(query)
+    items = result.scalars().all()
+    has_more = len(items) > limit
+    page = items[:limit]
+    next_cursor = page[-1].criado_em.isoformat() if has_more and page else None
+
+    return success_response(
+        [_disputa_to_dict(d) for d in page],
+        meta={"has_more": has_more, "next_cursor": next_cursor},
+    )
+
+
+@router.get("/{dispute_id}")
+async def get_dispute(
+    dispute_id: str,
+    current_user: Usuario = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(select(Disputa).where(Disputa.id == dispute_id))
+    disputa = result.scalar_one_or_none()
+    if not disputa:
+        return error_response("NOT_FOUND", "Disputa não encontrada", status_code=404)
+
+    order_result = await db.execute(select(OrdemServico).where(OrdemServico.id == disputa.ordem_servico_id))
+    order = order_result.scalar_one_or_none()
+    pres_result = await db.execute(select(Prestador).where(Prestador.usuario_id == current_user.id))
+    prestador = pres_result.scalar_one_or_none()
+
+    if order.cliente_id != current_user.id and not (prestador and order.prestador_id == prestador.id):
+        return error_response("FORBIDDEN", "Acesso negado", status_code=403)
+
+    return success_response(_disputa_to_dict(disputa))
+
+
+@router.patch("/{dispute_id}/resolve")
+async def resolve_dispute(
+    dispute_id: str,
+    body: DisputeResolve,
+    admin: Usuario = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(select(Disputa).where(Disputa.id == dispute_id))
+    disputa = result.scalar_one_or_none()
+    if not disputa:
+        return error_response("NOT_FOUND", "Disputa não encontrada", status_code=404)
+
+    if disputa.status == "FINALIZADA":
+        return error_response("ALREADY_RESOLVED", "Disputa já foi resolvida", status_code=400)
+
+    if body.resolucao.value == "DIVIDIDO" and body.percentual_cliente is None:
+        return error_response(
+            "MISSING_PERCENT",
+            "Percentual do cliente é obrigatório para resolução dividida",
+            field="percentual_cliente",
+            status_code=400,
+        )
+
+    disputa.status = "FINALIZADA"
+    disputa.resolucao = body.resolucao.value
+    disputa.percentual_cliente = body.percentual_cliente
+    disputa.observacao = body.observacao
+    disputa.resolvido_por = admin.id
+    disputa.resolvido_em = datetime.now(timezone.utc)
+
+    # Update order status
+    order_result = await db.execute(select(OrdemServico).where(OrdemServico.id == disputa.ordem_servico_id))
+    order = order_result.scalar_one_or_none()
+    if order:
+        order.status = "FINALIZADO"
+
+    await db.commit()
+    return success_response(_disputa_to_dict(disputa))

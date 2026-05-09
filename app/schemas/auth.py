@@ -1,0 +1,58 @@
+from pydantic import BaseModel, EmailStr
+from typing import Optional
+from enum import Enum
+
+
+class TipoUsuario(str, Enum):
+    CLIENTE = "CLIENTE"
+    PRESTADOR = "PRESTADOR"
+    AMBOS = "AMBOS"
+
+
+class RegisterRequest(BaseModel):
+    nome: str
+    email: EmailStr
+    telefone: Optional[str] = None
+    senha: str
+    tipo_usuario: TipoUsuario
+
+
+class LoginRequest(BaseModel):
+    email: EmailStr
+    senha: str
+
+
+class RefreshRequest(BaseModel):
+    refresh_token: str
+
+
+class LogoutRequest(BaseModel):
+    refresh_token: str
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str
+    nova_senha: str
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    refresh_token: str
+
+
+class UsuarioBasico(BaseModel):
+    id: str
+    nome: str
+    email: str
+    tipo_usuario: str
+    foto_perfil: Optional[str]
+
+
+class LoginResponse(BaseModel):
+    access_token: str
+    refresh_token: str
+    usuario: UsuarioBasico

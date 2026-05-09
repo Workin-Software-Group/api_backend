@@ -1,0 +1,330 @@
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select, func
+from typing import Optional
+from datetime import datetime, timezone
+from app.core.database import get_db
+from app.core.dependencies import get_current_user
+from app.core.config import settings
+from app.models.models import (
+    Usuario, Prestador, Solicitacao, Proposta, OrdemServico, Verificacao
+)
+from app.schemas.proposals import ProposalCreate, CounterProposalCreate
+from app.core.responses import success_response, error_response
+import uuid
+
+router = APIRouter()
+
+
+def _proposta_to_dict(p: Proposta) -> dict:
+    return {
+        "id": p.id,
+        "solicitacao_id": p.solicitacao_id,
+        "prestador_id": p.prestador_id,
+        "proposta_pai_id": p.proposta_pai_id,
+        "rodada_negociacao": p.rodada_negociacao,
+        "valor": float(p.valor) if p.valor else None,
+        "prazo_dias": p.prazo_dias,
+        "mensagem": p.mensagem,
+        "status": p.status,
+        "criado_em": p.criado_em.isoformat() if p.criado_em else None,
+    }
+
+
+def _gerar_codigo_os(ano: int, seq: int) -> str:
+    return f"OS-{ano}-{seq:05d}"
+
+
+async def _check_kyc(user_id: str, db: AsyncSession) -> bool:
+    result = await db.execute(
+        select(Verificacao).where(
+            Verificacao.usuario_id == user_id, Verificacao.status == "APROVADO"
+        )
+    )
+    return result.scalar_one_or_none() is not None
+
+
+@router.post("", status_code=201)
+async def create_proposal(
+    body: ProposalCreate,
+    current_user: Usuario = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if current_user.tipo_usuario not in ("PRESTADOR", "AMBOS"):
+        return error_response("FORBIDDEN", "Apenas prestadores podem enviar propostas", status_code=403)
+
+    if not await _check_kyc(current_user.id, db):
+        return error_response("KYC_REQUIRED", "Verificação de identidade necessária", status_code=403)
+
+    pres_result = await db.execute(select(Prestador).where(Prestador.usuario_id == current_user.id))
+    prestador = pres_result.scalar_one_or_none()
+    if not prestador:
+        return error_response("NOT_FOUND", "Perfil de prestador não encontrado", status_code=404)
+
+    sol_result = await db.execute(select(Solicitacao).where(Solicitacao.id == body.solicitacao_id))
+    sol = sol_result.scalar_one_or_none()
+    if not sol:
+        return error_response("NOT_FOUND", "Solicitação não encontrada", status_code=404)
+    if sol.status not in ("ABERTA", "EM_NEGOCIACAO"):
+        return error_response("INVALID_STATUS", "Solicitação não aceita propostas", status_code=400)
+
+    # Check for existing active proposal from this provider
+    existing = await db.execute(
+        select(Proposta).where(
+            Proposta.solicitacao_id == body.solicitacao_id,
+            Proposta.prestador_id == prestador.id,
+            Proposta.status == "ENVIADA",
+        )
+    )
+    if existing.scalar_one_or_none():
+        return error_response("DUPLICATE_PROPOSAL", "Você já enviou uma proposta para esta solicitação", status_code=409)
+
+    proposta = Proposta(
+        solicitacao_id=body.solicitacao_id,
+        prestador_id=prestador.id,
+        valor=body.valor,
+        prazo_dias=body.prazo_dias,
+        mensagem=body.mensagem,
+        status="ENVIADA",
+        rodada_negociacao=1,
+    )
+    db.add(proposta)
+    sol.status = "EM_NEGOCIACAO"
+    await db.commit()
+    await db.refresh(proposta)
+    return success_response(_proposta_to_dict(proposta), status_code=201)
+
+
+@router.post("/{proposal_id}/counter")
+async def counter_proposal(
+    proposal_id: str,
+    body: CounterProposalCreate,
+    current_user: Usuario = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(select(Proposta).where(Proposta.id == proposal_id))
+    proposta = result.scalar_one_or_none()
+    if not proposta:
+        return error_response("NOT_FOUND", "Proposta não encontrada", status_code=404)
+
+    if proposta.status not in ("ENVIADA", "CONTRAPROPOSTA"):
+        return error_response("INVALID_STATUS", "Proposta não pode receber contraproposta", status_code=400)
+
+    if proposta.rodada_negociacao >= settings.MAX_NEGOTIATION_ROUNDS:
+        return error_response("MAX_ROUNDS", "Limite de rodadas de negociação atingido", status_code=400)
+
+    # Verify the user is either the client (for the request) or provider (for the proposal)
+    sol_result = await db.execute(select(Solicitacao).where(Solicitacao.id == proposta.solicitacao_id))
+    sol = sol_result.scalar_one_or_none()
+
+    pres_result = await db.execute(select(Prestador).where(Prestador.usuario_id == current_user.id))
+    prestador = pres_result.scalar_one_or_none()
+
+    is_client = sol and sol.cliente_id == current_user.id
+    is_provider = prestador and proposta.prestador_id == prestador.id
+
+    if not is_client and not is_provider:
+        return error_response("FORBIDDEN", "Acesso negado", status_code=403)
+
+    proposta.status = "CANCELADA"
+
+    nova_proposta = Proposta(
+        solicitacao_id=proposta.solicitacao_id,
+        prestador_id=proposta.prestador_id,
+        proposta_pai_id=proposta.id,
+        rodada_negociacao=proposta.rodada_negociacao + 1,
+        valor=body.valor,
+        prazo_dias=body.prazo_dias or proposta.prazo_dias,
+        mensagem=body.mensagem,
+        status="CONTRAPROPOSTA",
+    )
+    db.add(nova_proposta)
+    await db.commit()
+    await db.refresh(nova_proposta)
+    return success_response(_proposta_to_dict(nova_proposta), status_code=201)
+
+
+@router.get("")
+async def list_proposals(
+    solicitacao_id: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
+    limit: int = Query(20, le=100),
+    cursor: Optional[str] = Query(None),
+    current_user: Usuario = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    pres_result = await db.execute(select(Prestador).where(Prestador.usuario_id == current_user.id))
+    prestador = pres_result.scalar_one_or_none()
+
+    query = select(Proposta)
+
+    if current_user.tipo_usuario == "PRESTADOR" and prestador:
+        query = query.where(Proposta.prestador_id == prestador.id)
+    elif current_user.tipo_usuario in ("CLIENTE", "AMBOS"):
+        # Client sees proposals on their requests
+        client_sol = select(Solicitacao.id).where(Solicitacao.cliente_id == current_user.id)
+        query = query.where(Proposta.solicitacao_id.in_(client_sol))
+
+    if solicitacao_id:
+        query = query.where(Proposta.solicitacao_id == solicitacao_id)
+    if status:
+        query = query.where(Proposta.status == status)
+    if cursor:
+        query = query.where(Proposta.criado_em < cursor)
+
+    query = query.order_by(Proposta.criado_em.desc()).limit(limit + 1)
+    result = await db.execute(query)
+    items = result.scalars().all()
+
+    has_more = len(items) > limit
+    page = items[:limit]
+    next_cursor = page[-1].criado_em.isoformat() if has_more and page else None
+
+    return success_response(
+        [_proposta_to_dict(p) for p in page],
+        meta={"has_more": has_more, "next_cursor": next_cursor},
+    )
+
+
+@router.get("/{proposal_id}/history")
+async def get_proposal_history(
+    proposal_id: str,
+    current_user: Usuario = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(select(Proposta).where(Proposta.id == proposal_id))
+    proposta = result.scalar_one_or_none()
+    if not proposta:
+        return error_response("NOT_FOUND", "Proposta não encontrada", status_code=404)
+
+    # Get full chain
+    history = []
+    current = proposta
+    while current:
+        history.append(_proposta_to_dict(current))
+        if current.proposta_pai_id:
+            pai_result = await db.execute(select(Proposta).where(Proposta.id == current.proposta_pai_id))
+            current = pai_result.scalar_one_or_none()
+        else:
+            current = None
+
+    history.reverse()
+    return success_response(history)
+
+
+@router.patch("/{proposal_id}/accept")
+async def accept_proposal(
+    proposal_id: str,
+    current_user: Usuario = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(select(Proposta).where(Proposta.id == proposal_id))
+    proposta = result.scalar_one_or_none()
+    if not proposta:
+        return error_response("NOT_FOUND", "Proposta não encontrada", status_code=404)
+
+    sol_result = await db.execute(select(Solicitacao).where(Solicitacao.id == proposta.solicitacao_id))
+    sol = sol_result.scalar_one_or_none()
+
+    if sol.cliente_id != current_user.id:
+        return error_response("FORBIDDEN", "Apenas o cliente pode aceitar propostas", status_code=403)
+
+    if proposta.status not in ("ENVIADA", "CONTRAPROPOSTA"):
+        return error_response("INVALID_STATUS", "Proposta não pode ser aceita", status_code=400)
+
+    # Atomic: accept proposal, close others, create OS
+    proposta.status = "ACEITA"
+    sol.status = "FECHADA"
+
+    # Cancel other proposals for same request
+    other_result = await db.execute(
+        select(Proposta).where(
+            Proposta.solicitacao_id == sol.id,
+            Proposta.id != proposta.id,
+            Proposta.status.in_(["ENVIADA", "CONTRAPROPOSTA"]),
+        )
+    )
+    for other in other_result.scalars().all():
+        other.status = "CANCELADA"
+
+    # Generate OS code
+    ano = datetime.now(timezone.utc).year
+    seq_result = await db.execute(
+        select(func.count()).select_from(OrdemServico)
+    )
+    seq = (seq_result.scalar() or 0) + 1
+    codigo_os = _gerar_codigo_os(ano, seq)
+
+    ordem = OrdemServico(
+        codigo_os=codigo_os,
+        proposta_id=proposta.id,
+        cliente_id=sol.cliente_id,
+        prestador_id=proposta.prestador_id,
+        status="AGUARDANDO_PAGAMENTO",
+        valor_final=proposta.valor,
+    )
+    db.add(ordem)
+    await db.commit()
+    await db.refresh(ordem)
+
+    return success_response(
+        {
+            "proposta": _proposta_to_dict(proposta),
+            "ordem_servico": {
+                "id": ordem.id,
+                "codigo_os": ordem.codigo_os,
+                "status": ordem.status,
+                "valor_final": float(ordem.valor_final) if ordem.valor_final else None,
+            },
+        }
+    )
+
+
+@router.patch("/{proposal_id}/reject")
+async def reject_proposal(
+    proposal_id: str,
+    current_user: Usuario = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(select(Proposta).where(Proposta.id == proposal_id))
+    proposta = result.scalar_one_or_none()
+    if not proposta:
+        return error_response("NOT_FOUND", "Proposta não encontrada", status_code=404)
+
+    sol_result = await db.execute(select(Solicitacao).where(Solicitacao.id == proposta.solicitacao_id))
+    sol = sol_result.scalar_one_or_none()
+
+    if sol.cliente_id != current_user.id:
+        return error_response("FORBIDDEN", "Apenas o cliente pode recusar propostas", status_code=403)
+
+    if proposta.status not in ("ENVIADA", "CONTRAPROPOSTA"):
+        return error_response("INVALID_STATUS", "Proposta não pode ser recusada", status_code=400)
+
+    proposta.status = "RECUSADA"
+    await db.commit()
+    return success_response(_proposta_to_dict(proposta))
+
+
+@router.patch("/{proposal_id}/cancel")
+async def cancel_proposal(
+    proposal_id: str,
+    current_user: Usuario = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(select(Proposta).where(Proposta.id == proposal_id))
+    proposta = result.scalar_one_or_none()
+    if not proposta:
+        return error_response("NOT_FOUND", "Proposta não encontrada", status_code=404)
+
+    pres_result = await db.execute(select(Prestador).where(Prestador.usuario_id == current_user.id))
+    prestador = pres_result.scalar_one_or_none()
+
+    if not prestador or proposta.prestador_id != prestador.id:
+        return error_response("FORBIDDEN", "Apenas o prestador pode cancelar sua proposta", status_code=403)
+
+    if proposta.status not in ("ENVIADA", "CONTRAPROPOSTA"):
+        return error_response("INVALID_STATUS", "Proposta não pode ser cancelada", status_code=400)
+
+    proposta.status = "CANCELADA"
+    await db.commit()
+    return success_response(_proposta_to_dict(proposta))
