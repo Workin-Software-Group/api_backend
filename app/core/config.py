@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     PAGARME_API_KEY: str = ""
     PAYMENT_WEBHOOK_SECRET: str = ""
 
+    GOOGLE_CLIENT_ID: str = ""
+
     CORS_ORIGINS: List[str] = ["http://localhost:3000"]
 
     MAX_SERVICES_PER_PROVIDER: int = 50
