@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
+from sqlalchemy.orm import selectinload
 from typing import Optional
 from datetime import datetime, timezone
 from app.core.database import get_db
@@ -17,6 +18,7 @@ router = APIRouter()
 
 
 def _proposta_to_dict(p: Proposta) -> dict:
+    prestador_usuario = p.prestador.usuario if p.prestador else None
     return {
         "id": p.id,
         "solicitacao_id": p.solicitacao_id,
@@ -28,6 +30,15 @@ def _proposta_to_dict(p: Proposta) -> dict:
         "mensagem": p.mensagem,
         "status": p.status,
         "criado_em": p.criado_em.isoformat() if p.criado_em else None,
+        "prestador": {
+            "id": p.prestador.id,
+            "usuario_id": prestador_usuario.id if prestador_usuario else None,
+            "nome": prestador_usuario.nome if prestador_usuario else "Prestador",
+            "foto_perfil": prestador_usuario.foto_perfil if prestador_usuario else None,
+            "avaliacao": float(p.prestador.avaliacao or 0) if p.prestador else 0,
+        }
+        if p.prestador
+        else None,
     }
 
 
@@ -172,7 +183,11 @@ async def list_proposals(
     if cursor:
         query = query.where(Proposta.criado_em < cursor)
 
-    query = query.order_by(Proposta.criado_em.desc()).limit(limit + 1)
+    query = (
+        query.options(selectinload(Proposta.prestador).selectinload(Prestador.usuario))
+        .order_by(Proposta.criado_em.desc())
+        .limit(limit + 1)
+    )
     result = await db.execute(query)
     items = result.scalars().all()
 
@@ -192,7 +207,11 @@ async def get_proposal_history(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(select(Proposta).where(Proposta.id == proposal_id))
+    result = await db.execute(
+        select(Proposta)
+        .where(Proposta.id == proposal_id)
+        .options(selectinload(Proposta.prestador).selectinload(Prestador.usuario))
+    )
     proposta = result.scalar_one_or_none()
     if not proposta:
         return error_response("NOT_FOUND", "Proposta não encontrada", status_code=404)
@@ -203,7 +222,11 @@ async def get_proposal_history(
     while current:
         history.append(_proposta_to_dict(current))
         if current.proposta_pai_id:
-            pai_result = await db.execute(select(Proposta).where(Proposta.id == current.proposta_pai_id))
+            pai_result = await db.execute(
+                select(Proposta)
+                .where(Proposta.id == current.proposta_pai_id)
+                .options(selectinload(Proposta.prestador).selectinload(Prestador.usuario))
+            )
             current = pai_result.scalar_one_or_none()
         else:
             current = None
