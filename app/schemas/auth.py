@@ -39,6 +39,16 @@ class ResetPasswordRequest(BaseModel):
     nova_senha: str
 
 
+class GoogleLoginRequest(BaseModel):
+    id_token: str
+
+
+class GoogleRegisterRequest(BaseModel):
+    id_token: str
+    tipo_usuario: TipoUsuario
+    telefone: Optional[str] = None
+
+
 class TokenResponse(BaseModel):
     access_token: str
     refresh_token: str

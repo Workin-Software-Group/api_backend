@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from datetime import datetime, timezone
+import httpx
 from app.core.database import get_db
 from app.core.security import hash_password, verify_password, create_access_token, create_refresh_token, decode_token
 from app.core.dependencies import blacklist_token, redis_client
@@ -10,6 +11,7 @@ from app.models.models import Usuario, Prestador, Carteira
 from app.schemas.auth import (
     RegisterRequest, LoginRequest, RefreshRequest, LogoutRequest,
     ForgotPasswordRequest, ResetPasswordRequest, LoginResponse, UsuarioBasico,
+    GoogleLoginRequest, GoogleRegisterRequest,
 )
 from app.core.responses import success_response, error_response
 from app.core.email import send_reset_password_email
@@ -157,6 +159,137 @@ async def forgot_password(body: ForgotPasswordRequest, db: AsyncSession = Depend
         await send_reset_password_email(to=user.email, token=reset_token)
 
     return success_response({"message": "Se o e-mail existir, você receberá as instruções em breve"})
+
+
+@router.post("/google")
+async def google_login(body: GoogleLoginRequest, db: AsyncSession = Depends(get_db)):
+    async with httpx.AsyncClient() as client:
+        r = await client.get(
+            "https://oauth2.googleapis.com/tokeninfo",
+            params={"id_token": body.id_token},
+        )
+
+    if r.status_code != 200:
+        return error_response("INVALID_TOKEN", "Token do Google inválido", status_code=401)
+
+    token_data = r.json()
+
+    if token_data.get("aud") != settings.GOOGLE_CLIENT_ID:
+        return error_response("INVALID_TOKEN", "Token não autorizado", status_code=401)
+
+    email = token_data.get("email")
+    if not email:
+        return error_response("INVALID_TOKEN", "E-mail não disponível no token", status_code=401)
+
+    nome = token_data.get("name") or email.split("@")[0]
+    foto = token_data.get("picture")
+
+    result = await db.execute(select(Usuario).where(Usuario.email == email))
+    user = result.scalar_one_or_none()
+
+    if not user:
+        return error_response(
+            "USER_NOT_FOUND",
+            "Nenhuma conta encontrada com este e-mail. Crie uma conta primeiro.",
+            status_code=404,
+        )
+
+    if not user.is_ativo:
+        return error_response("ACCOUNT_INACTIVE", "Conta inativa", status_code=403)
+
+    if foto and user.foto_perfil != foto:
+        user.foto_perfil = foto
+    user.ultimo_login = datetime.utcnow()
+    await db.commit()
+
+    access_token = create_access_token(user.id)
+    refresh_token = create_refresh_token(user.id)
+
+    expire_seconds = settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400
+    await redis_client.setex(f"refresh:{refresh_token}", expire_seconds, user.id)
+
+    return success_response({
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "usuario": {
+            "id": user.id,
+            "nome": user.nome,
+            "email": user.email,
+            "tipo_usuario": user.tipo_usuario,
+            "foto_perfil": user.foto_perfil,
+        },
+    })
+
+
+@router.post("/google/register", status_code=201)
+async def google_register(body: GoogleRegisterRequest, db: AsyncSession = Depends(get_db)):
+    async with httpx.AsyncClient() as client:
+        r = await client.get(
+            "https://oauth2.googleapis.com/tokeninfo",
+            params={"id_token": body.id_token},
+        )
+
+    if r.status_code != 200:
+        return error_response("INVALID_TOKEN", "Token do Google inválido", status_code=401)
+
+    token_data = r.json()
+
+    if token_data.get("aud") != settings.GOOGLE_CLIENT_ID:
+        return error_response("INVALID_TOKEN", "Token não autorizado", status_code=401)
+
+    email = token_data.get("email")
+    if not email:
+        return error_response("INVALID_TOKEN", "E-mail não disponível no token", status_code=401)
+
+    result = await db.execute(select(Usuario).where(Usuario.email == email))
+    if result.scalar_one_or_none():
+        return error_response("EMAIL_TAKEN", "E-mail já cadastrado", field="email", status_code=409)
+
+    nome = token_data.get("name") or email.split("@")[0]
+    foto = token_data.get("picture")
+
+    user = Usuario(
+        nome=nome,
+        email=email,
+        senha_hash=hash_password(secrets.token_urlsafe(32)),
+        tipo_usuario=body.tipo_usuario.value,
+        foto_perfil=foto,
+        is_verificado=True,
+        telefone=body.telefone,
+    )
+    db.add(user)
+    await db.flush()
+
+    wallet = Carteira(usuario_id=user.id, saldo=0, saldo_bloqueado=0)
+    db.add(wallet)
+
+    if body.tipo_usuario.value in ("PRESTADOR", "AMBOS"):
+        prestador = Prestador(usuario_id=user.id)
+        db.add(prestador)
+
+    await db.commit()
+    await db.refresh(user)
+
+    access_token = create_access_token(user.id)
+    refresh_token = create_refresh_token(user.id)
+
+    expire_seconds = settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400
+    await redis_client.setex(f"refresh:{refresh_token}", expire_seconds, user.id)
+
+    return success_response(
+        {
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "usuario": {
+                "id": user.id,
+                "nome": user.nome,
+                "email": user.email,
+                "tipo_usuario": user.tipo_usuario,
+                "foto_perfil": user.foto_perfil,
+            },
+        },
+        status_code=201,
+    )
 
 
 @router.post("/reset-password")
