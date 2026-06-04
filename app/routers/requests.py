@@ -1,15 +1,22 @@
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
+from sqlalchemy.orm import selectinload
 from typing import Optional
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.core.config import settings
-from app.models.models import Usuario, Prestador, Solicitacao, Endereco, Categoria
+from app.models.models import Usuario, Prestador, Solicitacao, Proposta, Endereco, Categoria
 from app.schemas.requests import RequestCreate
 from app.core.responses import success_response, error_response
 
 router = APIRouter()
+
+_LOAD_OPTS = [
+    selectinload(Solicitacao.cliente),
+    selectinload(Solicitacao.categoria),
+    selectinload(Solicitacao.endereco),
+]
 
 
 def _request_to_dict(s: Solicitacao) -> dict:
@@ -23,6 +30,23 @@ def _request_to_dict(s: Solicitacao) -> dict:
         "endereco_id": s.endereco_id,
         "cliente_id": s.cliente_id,
         "criado_em": s.criado_em.isoformat() if s.criado_em else None,
+        "cliente": {
+            "id": s.cliente.id,
+            "nome": s.cliente.nome,
+            "foto_perfil": s.cliente.foto_perfil,
+        } if s.cliente else None,
+        "categoria": {
+            "id": s.categoria.id,
+            "nome": s.categoria.nome,
+        } if s.categoria else None,
+        "endereco": {
+            "id": s.endereco.id,
+            "rua": s.endereco.rua,
+            "numero": s.endereco.numero,
+            "bairro": s.endereco.bairro,
+            "cidade": s.endereco.cidade,
+            "estado": s.endereco.estado,
+        } if s.endereco else None,
     }
 
 
@@ -99,7 +123,7 @@ async def list_requests(
     if cursor:
         query = query.where(Solicitacao.criado_em < cursor)
 
-    query = query.order_by(Solicitacao.criado_em.desc()).limit(limit + 1)
+    query = query.options(*_LOAD_OPTS).order_by(Solicitacao.criado_em.desc()).limit(limit + 1)
     result = await db.execute(query)
     items = result.scalars().all()
 
@@ -133,7 +157,7 @@ async def list_available_requests(
     if cursor:
         query = query.where(Solicitacao.criado_em < cursor)
 
-    query = query.order_by(Solicitacao.criado_em.desc()).limit(limit + 1)
+    query = query.options(*_LOAD_OPTS).order_by(Solicitacao.criado_em.desc()).limit(limit + 1)
     result = await db.execute(query)
     items = result.scalars().all()
 
@@ -153,16 +177,42 @@ async def get_request(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(select(Solicitacao).where(Solicitacao.id == request_id))
+    result = await db.execute(
+        select(Solicitacao).where(Solicitacao.id == request_id).options(*_LOAD_OPTS)
+    )
     sol = result.scalar_one_or_none()
     if not sol:
         return error_response("NOT_FOUND", "Solicitação não encontrada", status_code=404)
 
-    # Only client or prestador who has proposal can see
+    # Only client or prestador can see
     if sol.cliente_id != current_user.id and current_user.tipo_usuario not in ("PRESTADOR", "AMBOS"):
         return error_response("FORBIDDEN", "Acesso negado", status_code=403)
 
-    return success_response(_request_to_dict(sol))
+    data = _request_to_dict(sol)
+
+    # Se for prestador, indica se já enviou proposta ativa para esta solicitação
+    if current_user.tipo_usuario in ("PRESTADOR", "AMBOS"):
+        pres_result = await db.execute(
+            select(Prestador).where(Prestador.usuario_id == current_user.id)
+        )
+        prestador = pres_result.scalar_one_or_none()
+        if prestador:
+            prop_result = await db.execute(
+                select(Proposta).where(
+                    Proposta.solicitacao_id == sol.id,
+                    Proposta.prestador_id == prestador.id,
+                    Proposta.status.in_(["ENVIADA", "CONTRAPROPOSTA"]),
+                )
+            )
+            prop = prop_result.scalar_one_or_none()
+            if prop:
+                data["minha_proposta"] = {
+                    "id": prop.id,
+                    "status": prop.status,
+                    "valor": float(prop.valor) if prop.valor else None,
+                }
+
+    return success_response(data)
 
 
 @router.patch("/{request_id}/cancel")
