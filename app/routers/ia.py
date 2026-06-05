@@ -42,6 +42,39 @@ def _provider_line(provider: Prestador) -> str:
     )
 
 
+def _provider_payload(provider: Prestador) -> dict:
+    services = [service for service in provider.servicos if service.is_ativo]
+    categories = sorted(
+        {
+            service.categoria.nome
+            for service in services
+            if service.categoria and service.categoria.nome
+        }
+    )
+    prices = [float(service.preco_base) for service in services if service.preco_base is not None]
+
+    return {
+        "id": provider.id,
+        "usuario_id": provider.usuario_id,
+        "usuario": {
+            "id": provider.usuario.id if provider.usuario else provider.usuario_id,
+            "nome": provider.usuario.nome if provider.usuario else "Prestador",
+            "foto_perfil": provider.usuario.foto_perfil if provider.usuario else None,
+            "is_verificado": provider.usuario.is_verificado if provider.usuario else False,
+        },
+        "descricao": provider.descricao,
+        "avaliacao": float(provider.avaliacao or 0),
+        "total_avaliacoes": provider.total_avaliacoes or 0,
+        "total_servicos": provider.total_servicos or 0,
+        "taxa_cancelamento": float(provider.taxa_cancelamento or 0),
+        "tempo_resposta_minutos": provider.tempo_resposta_minutos or 0,
+        "is_ativo": provider.is_ativo,
+        "categorias": categories,
+        "preco_from": min(prices) if prices else None,
+        "is_verificado": provider.usuario.is_verificado if provider.usuario else False,
+    }
+
+
 @router.post("/search-context")
 async def search_context(
     body: SearchContextRequest,
@@ -82,12 +115,18 @@ async def search_context(
     providers = result.unique().scalars().all()
 
     if not providers:
-        return {"context": "Nenhum prestador real encontrado para essa busca."}
+        return {
+            "context": "Nenhum prestador real encontrado para essa busca.",
+            "providers": [],
+        }
 
     context = "Prestadores reais encontrados no Workin:\n" + "\n".join(
         _provider_line(provider) for provider in providers
     )
-    return {"context": context}
+    return {
+        "context": context,
+        "providers": [_provider_payload(provider) for provider in providers],
+    }
 
 
 @router.get("/conversations/{session_id}")
