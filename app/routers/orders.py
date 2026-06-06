@@ -1,11 +1,21 @@
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+from sqlalchemy.orm import selectinload
 from typing import Optional
 from datetime import datetime, timezone
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
-from app.models.models import Usuario, Prestador, OrdemServico, Carteira, MovimentoCarteira, Transacao
+from app.models.models import (
+    Usuario,
+    Prestador,
+    OrdemServico,
+    Carteira,
+    MovimentoCarteira,
+    Transacao,
+    Proposta,
+    Solicitacao,
+)
 from app.schemas.orders import ScheduleOrderRequest, CancelOrderRequest
 from app.core.responses import success_response, error_response
 from app.core.config import settings
@@ -14,6 +24,10 @@ router = APIRouter()
 
 
 def _order_to_dict(o: OrdemServico) -> dict:
+    solicitacao = o.proposta.solicitacao if o.proposta else None
+    endereco = solicitacao.endereco if solicitacao else None
+    prestador_usuario = o.prestador.usuario if o.prestador else None
+
     return {
         "id": o.id,
         "codigo_os": o.codigo_os,
@@ -24,6 +38,36 @@ def _order_to_dict(o: OrdemServico) -> dict:
         "data_fim": o.data_fim.isoformat() if o.data_fim else None,
         "cliente_id": o.cliente_id,
         "prestador_id": o.prestador_id,
+        "proposta_id": o.proposta_id,
+        "cliente_aprovou": o.cliente_aprovou,
+        "chat_id": o.chat.id if o.chat else None,
+        "servico_titulo": solicitacao.titulo if solicitacao else None,
+        "cliente": {
+            "id": o.cliente.id,
+            "nome": o.cliente.nome,
+            "foto_perfil": o.cliente.foto_perfil,
+        }
+        if o.cliente
+        else None,
+        "prestador": {
+            "id": o.prestador.id,
+            "usuario_id": prestador_usuario.id if prestador_usuario else None,
+            "nome": prestador_usuario.nome if prestador_usuario else "Prestador",
+            "foto_perfil": prestador_usuario.foto_perfil if prestador_usuario else None,
+        }
+        if o.prestador
+        else None,
+        "endereco": {
+            "rua": endereco.rua,
+            "numero": endereco.numero,
+            "bairro": endereco.bairro,
+            "cidade": endereco.cidade,
+            "estado": endereco.estado,
+            "latitude": float(endereco.latitude) if endereco.latitude else None,
+            "longitude": float(endereco.longitude) if endereco.longitude else None,
+        }
+        if endereco
+        else None,
         "criado_em": o.criado_em.isoformat() if o.criado_em else None,
     }
 
@@ -31,6 +75,7 @@ def _order_to_dict(o: OrdemServico) -> dict:
 @router.get("")
 async def list_orders(
     status: Optional[str] = Query(None),
+    role: Optional[str] = Query(None),
     limit: int = Query(20, le=100),
     cursor: Optional[str] = Query(None),
     current_user: Usuario = Depends(get_current_user),
@@ -39,17 +84,36 @@ async def list_orders(
     pres_result = await db.execute(select(Prestador).where(Prestador.usuario_id == current_user.id))
     prestador = pres_result.scalar_one_or_none()
 
-    if prestador and current_user.tipo_usuario in ("PRESTADOR", "AMBOS"):
+    if role == "provider" and prestador and current_user.tipo_usuario in ("PRESTADOR", "AMBOS"):
+        query = select(OrdemServico).where(OrdemServico.prestador_id == prestador.id)
+    elif role == "client":
+        query = select(OrdemServico).where(OrdemServico.cliente_id == current_user.id)
+    elif prestador and current_user.tipo_usuario == "PRESTADOR":
         query = select(OrdemServico).where(OrdemServico.prestador_id == prestador.id)
     else:
         query = select(OrdemServico).where(OrdemServico.cliente_id == current_user.id)
 
     if status:
-        query = query.where(OrdemServico.status == status)
+        statuses = [s.strip() for s in status.split(",") if s.strip()]
+        if len(statuses) == 1:
+            query = query.where(OrdemServico.status == statuses[0])
+        elif statuses:
+            query = query.where(OrdemServico.status.in_(statuses))
     if cursor:
         query = query.where(OrdemServico.criado_em < cursor)
 
-    query = query.order_by(OrdemServico.criado_em.desc()).limit(limit + 1)
+    query = (
+        query.options(
+            selectinload(OrdemServico.cliente),
+            selectinload(OrdemServico.prestador).selectinload(Prestador.usuario),
+            selectinload(OrdemServico.chat),
+            selectinload(OrdemServico.proposta)
+            .selectinload(Proposta.solicitacao)
+            .selectinload(Solicitacao.endereco),
+        )
+        .order_by(OrdemServico.criado_em.desc())
+        .limit(limit + 1)
+    )
     result = await db.execute(query)
     items = result.scalars().all()
 
@@ -69,7 +133,18 @@ async def get_order(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(select(OrdemServico).where(OrdemServico.id == order_id))
+    result = await db.execute(
+        select(OrdemServico)
+        .where(OrdemServico.id == order_id)
+        .options(
+            selectinload(OrdemServico.cliente),
+            selectinload(OrdemServico.prestador).selectinload(Prestador.usuario),
+            selectinload(OrdemServico.chat),
+            selectinload(OrdemServico.proposta)
+            .selectinload(Proposta.solicitacao)
+            .selectinload(Solicitacao.endereco),
+        )
+    )
     order = result.scalar_one_or_none()
     if not order:
         return error_response("NOT_FOUND", "Ordem de serviço não encontrada", status_code=404)

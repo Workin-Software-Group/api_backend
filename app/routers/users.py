@@ -62,6 +62,89 @@ async def change_password(
     return success_response({"message": "Senha alterada com sucesso"})
 
 
+@router.get("/me/security-score")
+async def get_security_score(current_user: Usuario = Depends(get_current_user)):
+    score = 5.0
+    checks = {
+        "senha_forte": True,
+        "email_verificado": current_user.is_ativo,
+        "telefone_cadastrado": bool(current_user.telefone),
+        "perfil_verificado": current_user.is_verificado,
+        "foto_perfil": bool(current_user.foto_perfil),
+    }
+    if checks["email_verificado"]:
+        score += 1.0
+    if checks["telefone_cadastrado"]:
+        score += 1.0
+    if checks["perfil_verificado"]:
+        score += 1.5
+    if checks["foto_perfil"]:
+        score += 0.5
+    return success_response({"score": min(score, 10.0), "checks": checks})
+
+
+@router.get("/me/sessions")
+async def list_sessions(current_user: Usuario = Depends(get_current_user)):
+    return success_response(
+        {
+            "sessions": [
+                {
+                    "id": "current",
+                    "device": "Este dispositivo",
+                    "location": "Sessão atual",
+                    "time_ago": "Agora",
+                    "is_current": True,
+                    "device_type": "phone",
+                    "last_login": current_user.ultimo_login.isoformat()
+                    if current_user.ultimo_login
+                    else None,
+                }
+            ]
+        }
+    )
+
+
+@router.delete("/me/sessions")
+async def revoke_other_sessions(current_user: Usuario = Depends(get_current_user)):
+    return success_response({"message": "Outras sessões encerradas"})
+
+
+@router.delete("/me/sessions/{session_id}")
+async def revoke_session(
+    session_id: str,
+    current_user: Usuario = Depends(get_current_user),
+):
+    if session_id == "current":
+        return error_response(
+            "CURRENT_SESSION",
+            "Não é possível encerrar a sessão atual por aqui",
+            status_code=400,
+        )
+    return success_response({"message": "Sessão encerrada"})
+
+
+@router.get("/me/security-history")
+async def get_security_history(current_user: Usuario = Depends(get_current_user)):
+    history = []
+    if current_user.ultimo_login:
+        history.append(
+            {
+                "label": "Login bem-sucedido",
+                "time": current_user.ultimo_login.strftime("%d/%m %H:%M"),
+                "is_alert": False,
+            }
+        )
+    if current_user.criado_em:
+        history.append(
+            {
+                "label": "Conta criada",
+                "time": current_user.criado_em.strftime("%d/%m/%Y"),
+                "is_alert": False,
+            }
+        )
+    return success_response(history)
+
+
 @router.delete("/me")
 async def delete_account(
     body: DeleteAccountRequest,

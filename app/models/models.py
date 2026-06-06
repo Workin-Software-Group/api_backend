@@ -418,3 +418,14 @@ class LogAtividade(Base):
     acao = Column(String(50))
     dados = Column("metadata", JSON)
     criado_em = Column(DateTime, default=func.now())
+
+
+class Conversation(Base):
+    __tablename__ = "conversations"
+    id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
+    session_id = Column(String(255), nullable=False, index=True)
+    role = Column(String(20), CheckConstraint("role IN ('user','assistant','system')"), nullable=False)
+    content = Column(Text, nullable=False)
+    criado_em = Column(DateTime, default=func.now(), index=True)
+
+    __table_args__ = (Index("conversations_session_id_idx", "session_id", "criado_em"),)
