@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     MERCADOPAGO_ACCESS_TOKEN: str = ""
     PAGARME_API_KEY: str = ""
     PAYMENT_WEBHOOK_SECRET: str = ""
+    SEARCHIA_API_KEY: Optional[str] = None
 
     CORS_ORIGINS: List[str] = ["http://localhost:3000"]
 
