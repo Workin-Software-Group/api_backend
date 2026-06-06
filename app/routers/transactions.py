@@ -1,5 +1,4 @@
-import hashlib
-import hmac
+import stripe
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -12,6 +11,7 @@ from app.schemas.transactions import PaymentRequest
 from app.core.responses import success_response, error_response
 
 router = APIRouter()
+stripe.api_key = settings.STRIPE_SECRET_KEY
 
 
 def _tx_to_dict(t: Transacao) -> dict:
@@ -46,16 +46,28 @@ async def pay_order(
         return error_response("INVALID_STATUS", "Ordem não aguarda pagamento", status_code=400)
 
     valor = float(order.valor_final or 0)
+    valor_centavos = int(valor * 100)
     valor_plataforma = valor * settings.PLATFORM_FEE_PERCENT / 100
     valor_prestador = valor - valor_plataforma
 
-    # In production: call gateway API here
-    # For now: create mock transaction
+    try:
+        intent = stripe.PaymentIntent.create(
+            amount=valor_centavos,
+            currency="brl",
+            automatic_payment_methods={"enabled": True},
+            metadata={
+                "ordem_servico_id": str(order.id),
+                "user_id": str(current_user.id),
+            },
+        )
+    except stripe.StripeError as e:
+        return error_response("PAYMENT_ERROR", str(e), status_code=400)
+
     transacao = Transacao(
         ordem_servico_id=order.id,
         tipo="PAGAMENTO",
-        gateway=body.gateway.value,
-        gateway_transaction_id=f"mock_{order.id[:8]}",
+        gateway="STRIPE",
+        gateway_transaction_id=intent.id,
         valor_total=valor,
         valor_plataforma=valor_plataforma,
         valor_prestador=valor_prestador,
@@ -63,7 +75,7 @@ async def pay_order(
     )
     db.add(transacao)
 
-    # Block amount in provider wallet
+    # Bloqueia valor na carteira do prestador
     pres_result = await db.execute(select(Prestador).where(Prestador.id == order.prestador_id))
     prestador = pres_result.scalar_one_or_none()
     if prestador:
@@ -74,7 +86,10 @@ async def pay_order(
 
     await db.commit()
     await db.refresh(transacao)
-    return success_response(_tx_to_dict(transacao), status_code=201)
+
+    data = _tx_to_dict(transacao)
+    data["client_secret"] = intent.client_secret
+    return success_response(data, status_code=201)
 
 
 @router.get("")
@@ -122,7 +137,6 @@ async def get_transaction(
     if not tx:
         return error_response("NOT_FOUND", "Transação não encontrada", status_code=404)
 
-    # Verify access
     order_result = await db.execute(select(OrdemServico).where(OrdemServico.id == tx.ordem_servico_id))
     order = order_result.scalar_one_or_none()
     pres_result = await db.execute(select(Prestador).where(Prestador.usuario_id == current_user.id))
@@ -138,35 +152,26 @@ async def get_transaction(
 @router.post("/webhook")
 async def payment_webhook(request: Request, db: AsyncSession = Depends(get_db)):
     body_bytes = await request.body()
-
-    # HMAC validation
-    signature = request.headers.get("X-Webhook-Signature", "")
-    if settings.PAYMENT_WEBHOOK_SECRET:
-        expected = hmac.new(
-            settings.PAYMENT_WEBHOOK_SECRET.encode(),
-            body_bytes,
-            hashlib.sha256,
-        ).hexdigest()
-        if not hmac.compare_digest(signature, f"sha256={expected}"):
-            return error_response("INVALID_SIGNATURE", "Assinatura inválida", status_code=401)
+    sig = request.headers.get("stripe-signature", "")
 
     try:
-        import json
-        payload = json.loads(body_bytes)
+        event = stripe.Webhook.construct_event(
+            body_bytes, sig, settings.STRIPE_WEBHOOK_SECRET
+        )
+    except stripe.errors.SignatureVerificationError:
+        return error_response("INVALID_SIGNATURE", "Assinatura inválida", status_code=401)
     except Exception:
         return error_response("INVALID_PAYLOAD", "Payload inválido", status_code=400)
 
-    gateway_tx_id = payload.get("transaction_id") or payload.get("id")
     status_map = {
-        "approved": "LIBERADO",
-        "paid": "LIBERADO",
-        "refunded": "REEMBOLSADO",
-        "failed": "FALHOU",
-        "cancelled": "FALHOU",
+        "payment_intent.succeeded": "LIBERADO",
+        "payment_intent.payment_failed": "FALHOU",
+        "charge.refunded": "REEMBOLSADO",
     }
-    new_status = status_map.get(payload.get("status", ""), None)
+    new_status = status_map.get(event["type"])
 
-    if gateway_tx_id and new_status:
+    if new_status:
+        gateway_tx_id = event["data"]["object"]["id"]
         result = await db.execute(
             select(Transacao).where(Transacao.gateway_transaction_id == gateway_tx_id)
         )
