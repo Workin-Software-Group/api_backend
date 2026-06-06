@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
+from sqlalchemy.orm import selectinload
 from typing import Optional
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
@@ -19,6 +20,13 @@ def _review_to_dict(r: Avaliacao) -> dict:
         "tipo_avaliacao": r.tipo_avaliacao,
         "avaliador_id": r.avaliador_id,
         "avaliado_id": r.avaliado_id,
+        "avaliador": {
+            "id": r.avaliador.id,
+            "nome": r.avaliador.nome,
+            "foto_perfil": r.avaliador.foto_perfil,
+        }
+        if r.avaliador
+        else None,
         "criado_em": r.criado_em.isoformat() if r.criado_em else None,
     }
 
@@ -114,7 +122,11 @@ async def get_provider_reviews(
     )
     if cursor:
         query = query.where(Avaliacao.criado_em < cursor)
-    query = query.order_by(Avaliacao.criado_em.desc()).limit(limit + 1)
+    query = (
+        query.options(selectinload(Avaliacao.avaliador))
+        .order_by(Avaliacao.criado_em.desc())
+        .limit(limit + 1)
+    )
 
     result = await db.execute(query)
     items = result.scalars().all()
@@ -122,8 +134,18 @@ async def get_provider_reviews(
     page = items[:limit]
     next_cursor = page[-1].criado_em.isoformat() if has_more and page else None
 
+    dist = {str(i): 0 for i in range(1, 6)}
+    for review in items:
+        dist[str(review.nota)] = dist.get(str(review.nota), 0) + 1
+
     return success_response(
-        [_review_to_dict(r) for r in page],
+        {
+            "reviews": [_review_to_dict(r) for r in page],
+            "summary": {
+                "total": len(items),
+                "distribuicao_notas": dist,
+            },
+        },
         meta={"has_more": has_more, "next_cursor": next_cursor},
     )
 
