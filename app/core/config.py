@@ -26,11 +26,11 @@ class Settings(BaseSettings):
     EMAIL_FROM: str = "noreply@workin.com.br"
     APP_URL: str = "http://localhost:3000"   # URL do app Flutter/Web (deep link de reset)
 
-    # Gateways — opcional em dev
+    # Gateways — opcional em devs
     STRIPE_SECRET_KEY: str = ""
-    MERCADOPAGO_ACCESS_TOKEN: str = ""
-    PAGARME_API_KEY: str = ""
-    PAYMENT_WEBHOOK_SECRET: str = ""
+    STRIPE_WEBHOOK_SECRET: str = ""
+
+    GOOGLE_CLIENT_ID: str = ""
 
     CORS_ORIGINS: List[str] = ["http://localhost:3000"]
 
