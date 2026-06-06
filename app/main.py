@@ -65,3 +65,7 @@ app.include_router(admin.router, prefix="/api/v1/admin", tags=["Admin"])
 @app.get("/health", tags=["Health"])
 async def health_check():
     return {"status": "ok"}
+
+@app.get("/", tags=["Running"])
+async def is_running():
+    return {"status": "ok"}
