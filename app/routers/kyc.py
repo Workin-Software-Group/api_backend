@@ -62,7 +62,9 @@ async def get_kyc_status(
     )
     verificacao = result.scalars().first()
     if not verificacao:
-        return success_response({"status": "NAO_ENVIADO", "criado_em": None})
+        # Fallback: se o campo no usuário já está marcado como verificado, honra isso
+        status = "APROVADO" if current_user.is_verificado else "NAO_ENVIADO"
+        return success_response({"status": status, "criado_em": None})
     return success_response({"status": verificacao.status, "criado_em": verificacao.criado_em.isoformat() if verificacao.criado_em else None})
 
 

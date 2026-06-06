@@ -3,17 +3,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from sqlalchemy.orm import selectinload
 from typing import Optional
-from datetime import datetime, timezone
+from datetime import datetime
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.core.config import settings
 from app.models.models import (
-    Usuario, Prestador, Solicitacao, Proposta, OrdemServico, Verificacao
+    Usuario, Prestador, Solicitacao, Proposta, OrdemServico
 )
 from app.schemas.proposals import ProposalCreate, CounterProposalCreate
 from app.core.responses import success_response, error_response
-import uuid
-
 router = APIRouter()
 
 
@@ -46,15 +44,6 @@ def _gerar_codigo_os(ano: int, seq: int) -> str:
     return f"OS-{ano}-{seq:05d}"
 
 
-async def _check_kyc(user_id: str, db: AsyncSession) -> bool:
-    result = await db.execute(
-        select(Verificacao).where(
-            Verificacao.usuario_id == user_id, Verificacao.status == "APROVADO"
-        )
-    )
-    return result.scalar_one_or_none() is not None
-
-
 @router.post("", status_code=201)
 async def create_proposal(
     body: ProposalCreate,
@@ -64,7 +53,7 @@ async def create_proposal(
     if current_user.tipo_usuario not in ("PRESTADOR", "AMBOS"):
         return error_response("FORBIDDEN", "Apenas prestadores podem enviar propostas", status_code=403)
 
-    if not await _check_kyc(current_user.id, db):
+    if not current_user.is_verificado:
         return error_response("KYC_REQUIRED", "Verificação de identidade necessária", status_code=403)
 
     pres_result = await db.execute(select(Prestador).where(Prestador.usuario_id == current_user.id))

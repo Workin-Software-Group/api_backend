@@ -33,6 +33,8 @@ class Settings(BaseSettings):
     PAYMENT_WEBHOOK_SECRET: str = ""
     SEARCHIA_API_KEY: Optional[str] = None
 
+    GOOGLE_CLIENT_ID: str = ""
+
     CORS_ORIGINS: List[str] = ["http://localhost:3000"]
 
     MAX_SERVICES_PER_PROVIDER: int = 50
