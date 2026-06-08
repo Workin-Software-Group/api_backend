@@ -1,7 +1,10 @@
 from fastapi import APIRouter, Depends, HTTPException
+import logging
+
+logger = logging.getLogger(__name__)
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
-from datetime import datetime, timezone
+from datetime import datetime, timedelta
 import httpx
 from app.core.database import get_db
 from app.core.security import hash_password, verify_password, create_access_token, create_refresh_token, decode_token
@@ -10,13 +13,13 @@ from app.core.config import settings
 from app.models.models import Usuario, Prestador, Carteira
 from app.schemas.auth import (
     RegisterRequest, LoginRequest, RefreshRequest, LogoutRequest,
-    ForgotPasswordRequest, ResetPasswordRequest, LoginResponse, UsuarioBasico,
+    ForgotPasswordRequest, VerifyCodeRequest, ResetPasswordRequest, LoginResponse, UsuarioBasico,
     GoogleLoginRequest, GoogleRegisterRequest,
 )
 from app.core.responses import success_response, error_response
 from app.core.email import send_reset_password_email
 from jose import JWTError
-import secrets
+import random
 
 router = APIRouter()
 
@@ -152,13 +155,28 @@ async def forgot_password(body: ForgotPasswordRequest, db: AsyncSession = Depend
     result = await db.execute(select(Usuario).where(Usuario.email == body.email))
     user = result.scalar_one_or_none()
 
-    # Always return success to avoid email enumeration
     if user:
-        reset_token = secrets.token_urlsafe(32)
-        await redis_client.setex(f"reset:{reset_token}", 3600, user.id)
-        await send_reset_password_email(to=user.email, token=reset_token)
+        codigo = str(random.randint(100000, 999999))
+        user.reset_token = codigo
+        user.reset_token_expires = datetime.utcnow() + timedelta(hours=1)
+        await db.commit()
+        await send_reset_password_email(to=user.email, codigo=codigo)
 
-    return success_response({"message": "Se o e-mail existir, você receberá as instruções em breve"})
+    return success_response({"message": "Se o e-mail existir, você receberá o código em breve"})
+
+
+@router.post("/verify-reset-code")
+async def verify_reset_code(body: VerifyCodeRequest, db: AsyncSession = Depends(get_db)):
+    result = await db.execute(select(Usuario).where(Usuario.email == body.email))
+    user = result.scalar_one_or_none()
+
+    if not user or user.reset_token != body.codigo:
+        return error_response("INVALID_CODE", "Código inválido", status_code=400)
+
+    if not user.reset_token_expires or datetime.utcnow() > user.reset_token_expires:
+        return error_response("EXPIRED_CODE", "Código expirado", status_code=400)
+
+    return success_response({"message": "Código válido"})
 
 
 @router.post("/google")
@@ -294,17 +312,18 @@ async def google_register(body: GoogleRegisterRequest, db: AsyncSession = Depend
 
 @router.post("/reset-password")
 async def reset_password(body: ResetPasswordRequest, db: AsyncSession = Depends(get_db)):
-    user_id = await redis_client.get(f"reset:{body.token}")
-    if not user_id:
-        return error_response("INVALID_TOKEN", "Token inválido ou expirado", status_code=400)
-
-    result = await db.execute(select(Usuario).where(Usuario.id == user_id))
+    result = await db.execute(select(Usuario).where(Usuario.email == body.email))
     user = result.scalar_one_or_none()
-    if not user:
-        return error_response("USER_NOT_FOUND", "Usuário não encontrado", status_code=404)
+
+    if not user or user.reset_token != body.codigo:
+        return error_response("INVALID_CODE", "Código inválido", status_code=400)
+
+    if not user.reset_token_expires or datetime.utcnow() > user.reset_token_expires:
+        return error_response("EXPIRED_CODE", "Código expirado", status_code=400)
 
     user.senha_hash = hash_password(body.nova_senha)
-    await redis_client.delete(f"reset:{body.token}")
+    user.reset_token = None
+    user.reset_token_expires = None
     await db.commit()
 
     return success_response({"message": "Senha redefinida com sucesso"})

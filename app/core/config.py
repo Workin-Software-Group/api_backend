@@ -21,10 +21,13 @@ class Settings(BaseSettings):
     AWS_REGION: str = "auto"
     STORAGE_DOMAIN: str = "http://localhost:8000"
 
-    # E-mail (Resend — https://resend.com)
-    RESEND_API_KEY: str = ""
-    EMAIL_FROM: str = "noreply@workin.com.br"
-    APP_URL: str = "http://localhost:3000"   # URL do app Flutter/Web (deep link de reset)
+    # E-mail via Gmail SMTP
+    SMTP_HOST: str = "smtp.gmail.com"
+    SMTP_PORT: int = 587
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = ""
+    APP_URL: str = "http://localhost:3000"
+    BACKEND_URL: str = "http://localhost:8000"
 
     # Gateways — opcional em dev
     STRIPE_SECRET_KEY: str = ""
