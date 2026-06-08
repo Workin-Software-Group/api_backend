@@ -1,88 +1,92 @@
 """
-Serviço de envio de e-mail via Resend (https://resend.com)
-Gratuito até 3.000 e-mails/mês — ideal para início.
-
-Alternativas compatíveis (mesma API REST):
-  - SendGrid: troque a URL e o header de autenticação
-  - Mailgun: idem
+Serviço de envio de e-mail via Gmail SMTP.
+Funciona para qualquer destinatário sem necessidade de verificar domínio.
 """
-import httpx
-from app.core.config import settings
+import asyncio
+import smtplib
 import logging
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+
+from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
 
+def _smtp_send_sync(to: str, subject: str, html: str) -> None:
+    msg = MIMEMultipart("alternative")
+    msg["Subject"] = subject
+    msg["From"] = f"Workin <{settings.SMTP_USER}>"
+    msg["To"] = to
+    msg.attach(MIMEText(html, "html", "utf-8"))
+
+    with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=15) as server:
+        server.ehlo()
+        server.starttls()
+        server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
+        server.sendmail(settings.SMTP_USER, [to], msg.as_string())
+
+
 async def send_email(to: str, subject: str, html: str) -> bool:
-    """
-    Envia e-mail via Resend API.
-    Retorna True se enviado com sucesso, False caso contrário.
-    Em dev (RESEND_API_KEY vazio), apenas loga o e-mail no terminal.
-    """
-    if not settings.RESEND_API_KEY:
-        # Modo dev: exibe no terminal em vez de enviar
+    if not settings.SMTP_USER or not settings.SMTP_PASSWORD:
         logger.warning(
             f"\n{'='*60}\n"
-            f"[DEV] E-mail NÃO enviado (RESEND_API_KEY não configurado)\n"
-            f"Para: {to}\n"
-            f"Assunto: {subject}\n"
+            f"[DEV] E-mail não enviado — SMTP_USER/SMTP_PASSWORD não configurados\n"
+            f"Para: {to} | Assunto: {subject}\n"
             f"{'='*60}"
         )
         return True
 
     try:
-        async with httpx.AsyncClient() as client:
-            response = await client.post(
-                "https://api.resend.com/emails",
-                headers={
-                    "Authorization": f"Bearer {settings.RESEND_API_KEY}",
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "from": settings.EMAIL_FROM,
-                    "to": [to],
-                    "subject": subject,
-                    "html": html,
-                },
-                timeout=10.0,
-            )
-            response.raise_for_status()
-            return True
+        await asyncio.to_thread(_smtp_send_sync, to, subject, html)
+        logger.info(f"[Email] Enviado para {to}")
+        return True
     except Exception as e:
-        logger.error(f"Erro ao enviar e-mail para {to}: {e}")
+        logger.error(f"[Email] Falha ao enviar para {to}: {e}")
         return False
 
 
-async def send_reset_password_email(to: str, token: str) -> bool:
-    reset_url = f"{settings.APP_URL}/reset-password?token={token}"
+async def send_reset_password_email(to: str, codigo: str) -> bool:
+    digits = "  ".join(list(codigo))
 
     html = f"""
-    <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
-        <h2 style="color: #1a1a2e;">Redefinição de Senha — Workin</h2>
-        <p>Recebemos uma solicitação para redefinir a senha da sua conta.</p>
-        <p>Clique no botão abaixo para criar uma nova senha. O link expira em <strong>1 hora</strong>.</p>
-        <div style="text-align: center; margin: 32px 0;">
-            <a href="{reset_url}"
-               style="background-color: #6c63ff; color: white; padding: 14px 28px;
-                      text-decoration: none; border-radius: 8px; font-size: 16px;">
-                Redefinir minha senha
-            </a>
+    <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;color:#1a1a1a;">
+      <div style="background:#1C0B2E;padding:24px 32px;border-radius:16px 16px 0 0;">
+        <h1 style="color:#fff;font-size:22px;margin:0;font-weight:800;">Workin</h1>
+      </div>
+      <div style="background:#fff;padding:40px 32px;border:1px solid #eee;
+                  border-top:none;border-radius:0 0 16px 16px;">
+        <h2 style="font-size:20px;font-weight:800;margin:0 0 8px 0;">Redefinição de senha</h2>
+        <p style="color:#666;font-size:14px;margin:0 0 28px 0;line-height:1.6;">
+          Recebemos uma solicitação para redefinir a senha da sua conta Workin.<br>
+          Use o código abaixo no aplicativo para criar uma nova senha.<br>
+          O código expira em <strong>1 hora</strong>.
+        </p>
+
+        <div style="text-align:center;margin:0 0 28px 0;">
+          <div style="display:inline-block;background:#f4f3ff;border:2px solid #6c63ff;
+                      border-radius:16px;padding:20px 40px;">
+            <p style="margin:0 0 4px 0;font-size:12px;color:#888;letter-spacing:1px;text-transform:uppercase;">
+              Seu código de verificação
+            </p>
+            <p style="margin:0;font-size:38px;font-weight:800;letter-spacing:8px;color:#1C0B2E;">
+              {digits}
+            </p>
+          </div>
         </div>
-        <p style="color: #666; font-size: 13px;">
-            Se você não solicitou a redefinição, ignore este e-mail.
-            Sua senha permanece a mesma.
+
+        <p style="color:#888;font-size:13px;margin:0 0 8px 0;">
+          ⚠️ Se você não solicitou a redefinição, ignore este e-mail.
+          Sua senha permanece a mesma.
         </p>
-        <p style="color: #666; font-size: 13px;">
-            Ou copie e cole este link no navegador:<br>
-            <a href="{reset_url}">{reset_url}</a>
-        </p>
-        <hr style="border: none; border-top: 1px solid #eee; margin: 24px 0;">
-        <p style="color: #999; font-size: 12px;">Workin — Marketplace de Serviços</p>
+        <hr style="border:none;border-top:1px solid #eee;margin:24px 0;">
+        <p style="color:#bbb;font-size:12px;margin:0;">Workin — Marketplace de Serviços</p>
+      </div>
     </div>
     """
 
     return await send_email(
         to=to,
-        subject="Redefinição de senha — Workin",
+        subject="Código de verificação — Workin",
         html=html,
     )

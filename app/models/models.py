@@ -31,6 +31,8 @@ class Usuario(Base):
     is_ativo = Column(Boolean, default=True)
     is_verificado = Column(Boolean, default=False)
     ultimo_login = Column(DateTime)
+    reset_token = Column(String(255), nullable=True)
+    reset_token_expires = Column(DateTime, nullable=True)
     criado_em = Column(DateTime, default=func.now())
     atualizado_em = Column(DateTime, default=func.now(), onupdate=func.now())
 
