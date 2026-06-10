@@ -73,7 +73,12 @@ async def create_request(
     )
     db.add(solicitacao)
     await db.commit()
-    await db.refresh(solicitacao)
+    result = await db.execute(
+        select(Solicitacao)
+        .where(Solicitacao.id == solicitacao.id)
+        .options(*_LOAD_OPTS)
+    )
+    solicitacao = result.scalar_one()
     return success_response(_request_to_dict(solicitacao), status_code=201)
 
 
@@ -95,7 +100,11 @@ async def list_requests(
         query = select(Solicitacao).where(Solicitacao.cliente_id == current_user.id)
 
     if status:
-        query = query.where(Solicitacao.status == status)
+        statuses = [item.strip() for item in status.split(",") if item.strip()]
+        if len(statuses) == 1:
+            query = query.where(Solicitacao.status == statuses[0])
+        elif statuses:
+            query = query.where(Solicitacao.status.in_(statuses))
     if cursor:
         query = query.where(Solicitacao.criado_em < cursor)
 
