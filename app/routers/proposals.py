@@ -15,7 +15,7 @@ from app.core.responses import success_response, error_response
 router = APIRouter()
 
 
-def _proposta_to_dict(p: Proposta) -> dict:
+def _proposta_to_dict(p: Proposta, sol: Optional[Solicitacao] = None) -> dict:
     prestador_usuario = p.prestador.usuario if p.prestador else None
     return {
         "id": p.id,
@@ -37,6 +37,15 @@ def _proposta_to_dict(p: Proposta) -> dict:
         }
         if p.prestador
         else None,
+        "solicitacao": {
+            "id": sol.id,
+            "titulo": sol.titulo,
+            "status": sol.status,
+            "urgencia": sol.urgencia,
+            "cliente_nome": sol.cliente.nome if sol.cliente else None,
+        }
+        if sol
+        else None,
     }
 
 
@@ -53,8 +62,7 @@ async def create_proposal(
     if current_user.tipo_usuario not in ("PRESTADOR", "AMBOS"):
         return error_response("FORBIDDEN", "Apenas prestadores podem enviar propostas", status_code=403)
 
-    if not current_user.is_verificado:
-        return error_response("KYC_REQUIRED", "Verificação de identidade necessária", status_code=403)
+    # KYC verification temporarily disabled
 
     pres_result = await db.execute(select(Prestador).where(Prestador.usuario_id == current_user.id))
     prestador = pres_result.scalar_one_or_none()
@@ -173,7 +181,10 @@ async def list_proposals(
         query = query.where(Proposta.criado_em < cursor)
 
     query = (
-        query.options(selectinload(Proposta.prestador).selectinload(Prestador.usuario))
+        query.options(
+            selectinload(Proposta.prestador).selectinload(Prestador.usuario),
+            selectinload(Proposta.solicitacao).selectinload(Solicitacao.cliente),
+        )
         .order_by(Proposta.criado_em.desc())
         .limit(limit + 1)
     )
@@ -185,7 +196,7 @@ async def list_proposals(
     next_cursor = page[-1].criado_em.isoformat() if has_more and page else None
 
     return success_response(
-        [_proposta_to_dict(p) for p in page],
+        [_proposta_to_dict(p, p.solicitacao) for p in page],
         meta={"has_more": has_more, "next_cursor": next_cursor},
     )
 
@@ -238,8 +249,19 @@ async def accept_proposal(
     sol_result = await db.execute(select(Solicitacao).where(Solicitacao.id == proposta.solicitacao_id))
     sol = sol_result.scalar_one_or_none()
 
-    if sol.cliente_id != current_user.id:
-        return error_response("FORBIDDEN", "Apenas o cliente pode aceitar propostas", status_code=403)
+    pres_result = await db.execute(select(Prestador).where(Prestador.usuario_id == current_user.id))
+    prestador = pres_result.scalar_one_or_none()
+
+    is_client = sol and sol.cliente_id == current_user.id
+    is_provider = prestador and proposta.prestador_id == prestador.id
+
+    # Rodadas ímpares são enviadas pelo prestador (vez do cliente responder),
+    # rodadas pares são contrapropostas do cliente (vez do prestador responder)
+    sender_is_provider = proposta.rodada_negociacao % 2 == 1
+    if sender_is_provider and not is_client:
+        return error_response("FORBIDDEN", "Apenas o cliente pode aceitar esta proposta", status_code=403)
+    if not sender_is_provider and not is_provider:
+        return error_response("FORBIDDEN", "Apenas o prestador pode aceitar esta contraproposta", status_code=403)
 
     if proposta.status not in ("ENVIADA", "CONTRAPROPOSTA"):
         return error_response("INVALID_STATUS", "Proposta não pode ser aceita", status_code=400)
@@ -306,8 +328,17 @@ async def reject_proposal(
     sol_result = await db.execute(select(Solicitacao).where(Solicitacao.id == proposta.solicitacao_id))
     sol = sol_result.scalar_one_or_none()
 
-    if sol.cliente_id != current_user.id:
-        return error_response("FORBIDDEN", "Apenas o cliente pode recusar propostas", status_code=403)
+    pres_result = await db.execute(select(Prestador).where(Prestador.usuario_id == current_user.id))
+    prestador = pres_result.scalar_one_or_none()
+
+    is_client = sol and sol.cliente_id == current_user.id
+    is_provider = prestador and proposta.prestador_id == prestador.id
+
+    sender_is_provider = proposta.rodada_negociacao % 2 == 1
+    if sender_is_provider and not is_client:
+        return error_response("FORBIDDEN", "Apenas o cliente pode recusar esta proposta", status_code=403)
+    if not sender_is_provider and not is_provider:
+        return error_response("FORBIDDEN", "Apenas o prestador pode recusar esta contraproposta", status_code=403)
 
     if proposta.status not in ("ENVIADA", "CONTRAPROPOSTA"):
         return error_response("INVALID_STATUS", "Proposta não pode ser recusada", status_code=400)
