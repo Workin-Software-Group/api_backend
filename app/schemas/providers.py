@@ -1,11 +1,12 @@
 from pydantic import BaseModel
-from typing import Optional
+from typing import List, Optional
 from decimal import Decimal
 
 
 class UpdateProviderRequest(BaseModel):
     descricao: Optional[str] = None
     is_ativo: Optional[bool] = None
+    categoria_ids: Optional[List[str]] = None
 
 
 class ProviderResponse(BaseModel):

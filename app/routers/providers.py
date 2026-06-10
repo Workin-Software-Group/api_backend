@@ -50,6 +50,8 @@ def _prestador_to_dict(p: Prestador) -> dict:
         "is_ativo": p.is_ativo,
         "is_verificado": p.usuario.is_verificado if p.usuario else False,
         "categorias": categorias,
+        "minhas_categorias": [{"id": c.id, "nome": c.nome} for c in p.categorias],
+        "categoria_ids": [c.id for c in p.categorias],
         "tipo_servico": categorias[0] if categorias else None,
         "preco_from": min(precos) if precos else None,
         "cidade": endereco.cidade if endereco else None,
@@ -74,6 +76,7 @@ def _provider_options():
     return (
         selectinload(Prestador.usuario).selectinload(Usuario.enderecos),
         selectinload(Prestador.servicos).selectinload(Servico.categoria),
+        selectinload(Prestador.categorias),
     )
 
 
@@ -119,6 +122,9 @@ async def update_my_provider_profile(
         prestador.descricao = body.descricao
     if body.is_ativo is not None:
         prestador.is_ativo = body.is_ativo
+    if body.categoria_ids is not None:
+        result = await db.execute(select(Categoria).where(Categoria.id.in_(body.categoria_ids)))
+        prestador.categorias = result.scalars().all()
 
     await db.commit()
     result = await db.execute(

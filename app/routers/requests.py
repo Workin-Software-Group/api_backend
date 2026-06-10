@@ -152,6 +152,16 @@ async def list_available_requests(
     query = select(Solicitacao).where(Solicitacao.status == "ABERTA")
     if categoria_id:
         query = query.where(Solicitacao.categoria_id == categoria_id)
+    else:
+        prestador_result = await db.execute(
+            select(Prestador)
+            .where(Prestador.usuario_id == current_user.id)
+            .options(selectinload(Prestador.categorias))
+        )
+        prestador = prestador_result.scalar_one_or_none()
+        if prestador and prestador.categorias:
+            categoria_ids = [c.id for c in prestador.categorias]
+            query = query.where(Solicitacao.categoria_id.in_(categoria_ids))
     if urgencia:
         query = query.where(Solicitacao.urgencia == urgencia)
     if cursor:
