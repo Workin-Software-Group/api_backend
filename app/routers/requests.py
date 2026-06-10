@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
+from sqlalchemy.orm import selectinload
 from typing import Optional
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
@@ -12,7 +13,24 @@ from app.core.responses import success_response, error_response
 router = APIRouter()
 
 
-def _request_to_dict(s: Solicitacao) -> dict:
+_LOAD_OPTS = (
+    selectinload(Solicitacao.categoria),
+    selectinload(Solicitacao.endereco),
+    selectinload(Solicitacao.cliente),
+    selectinload(Solicitacao.propostas),
+)
+
+
+def _request_to_dict(s: Solicitacao, current_user: Optional[Usuario] = None) -> dict:
+    minha_proposta = None
+    if current_user and current_user.tipo_usuario in ("PRESTADOR", "AMBOS"):
+        prestador_id = current_user.prestador.id if current_user.prestador else None
+        if prestador_id:
+            minha_proposta = next(
+                (p for p in s.propostas if p.prestador_id == prestador_id),
+                None,
+            )
+
     return {
         "id": s.id,
         "titulo": s.titulo,
@@ -23,6 +41,38 @@ def _request_to_dict(s: Solicitacao) -> dict:
         "endereco_id": s.endereco_id,
         "cliente_id": s.cliente_id,
         "criado_em": s.criado_em.isoformat() if s.criado_em else None,
+        "categoria": (
+            {"id": s.categoria.id, "nome": s.categoria.nome}
+            if s.categoria
+            else None
+        ),
+        "endereco": (
+            {
+                "id": s.endereco.id,
+                "rua": s.endereco.rua,
+                "numero": s.endereco.numero,
+                "bairro": s.endereco.bairro,
+                "cidade": s.endereco.cidade,
+                "estado": s.endereco.estado,
+            }
+            if s.endereco
+            else None
+        ),
+        "cliente": (
+            {
+                "id": s.cliente.id,
+                "nome": s.cliente.nome,
+                "foto_perfil": s.cliente.foto_perfil,
+            }
+            if s.cliente
+            else None
+        ),
+        "total_propostas": len(s.propostas),
+        "minha_proposta": (
+            {"id": minha_proposta.id, "status": minha_proposta.status}
+            if minha_proposta
+            else None
+        ),
     }
 
 
@@ -79,7 +129,7 @@ async def create_request(
         .options(*_LOAD_OPTS)
     )
     solicitacao = result.scalar_one()
-    return success_response(_request_to_dict(solicitacao), status_code=201)
+    return success_response(_request_to_dict(solicitacao, current_user), status_code=201)
 
 
 @router.get("")
@@ -108,7 +158,7 @@ async def list_requests(
     if cursor:
         query = query.where(Solicitacao.criado_em < cursor)
 
-    query = query.order_by(Solicitacao.criado_em.desc()).limit(limit + 1)
+    query = query.options(*_LOAD_OPTS).order_by(Solicitacao.criado_em.desc()).limit(limit + 1)
     result = await db.execute(query)
     items = result.scalars().all()
 
@@ -117,7 +167,7 @@ async def list_requests(
     next_cursor = page[-1].criado_em.isoformat() if has_more and page else None
 
     return success_response(
-        [_request_to_dict(s) for s in page],
+        [_request_to_dict(s, current_user) for s in page],
         meta={"has_more": has_more, "next_cursor": next_cursor},
     )
 
@@ -142,7 +192,7 @@ async def list_available_requests(
     if cursor:
         query = query.where(Solicitacao.criado_em < cursor)
 
-    query = query.order_by(Solicitacao.criado_em.desc()).limit(limit + 1)
+    query = query.options(*_LOAD_OPTS).order_by(Solicitacao.criado_em.desc()).limit(limit + 1)
     result = await db.execute(query)
     items = result.scalars().all()
 
@@ -151,7 +201,7 @@ async def list_available_requests(
     next_cursor = page[-1].criado_em.isoformat() if has_more and page else None
 
     return success_response(
-        [_request_to_dict(s) for s in page],
+        [_request_to_dict(s, current_user) for s in page],
         meta={"has_more": has_more, "next_cursor": next_cursor},
     )
 
@@ -162,7 +212,9 @@ async def get_request(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(select(Solicitacao).where(Solicitacao.id == request_id))
+    result = await db.execute(
+        select(Solicitacao).where(Solicitacao.id == request_id).options(*_LOAD_OPTS)
+    )
     sol = result.scalar_one_or_none()
     if not sol:
         return error_response("NOT_FOUND", "Solicitação não encontrada", status_code=404)
@@ -171,7 +223,7 @@ async def get_request(
     if sol.cliente_id != current_user.id and current_user.tipo_usuario not in ("PRESTADOR", "AMBOS"):
         return error_response("FORBIDDEN", "Acesso negado", status_code=403)
 
-    return success_response(_request_to_dict(sol))
+    return success_response(_request_to_dict(sol, current_user))
 
 
 @router.patch("/{request_id}/cancel")
@@ -180,7 +232,9 @@ async def cancel_request(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(select(Solicitacao).where(Solicitacao.id == request_id))
+    result = await db.execute(
+        select(Solicitacao).where(Solicitacao.id == request_id).options(*_LOAD_OPTS)
+    )
     sol = result.scalar_one_or_none()
     if not sol:
         return error_response("NOT_FOUND", "Solicitação não encontrada", status_code=404)
@@ -193,4 +247,4 @@ async def cancel_request(
 
     sol.status = "CANCELADA"
     await db.commit()
-    return success_response(_request_to_dict(sol))
+    return success_response(_request_to_dict(sol, current_user))
