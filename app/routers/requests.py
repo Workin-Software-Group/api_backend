@@ -1,25 +1,42 @@
-from fastapi import APIRouter, Depends, Query
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func
-from sqlalchemy.orm import selectinload
 from typing import Optional
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
-from app.core.config import settings
-from app.models.models import Usuario, Prestador, Solicitacao, Proposta, Endereco, Categoria
+from app.core.responses import error_response, success_response
+from app.models.models import Categoria, Endereco, Prestador, Solicitacao, Usuario
 from app.schemas.requests import RequestCreate
-from app.core.responses import success_response, error_response
 
 router = APIRouter()
 
-_LOAD_OPTS = [
-    selectinload(Solicitacao.cliente),
+_LOAD_OPTS = (
     selectinload(Solicitacao.categoria),
     selectinload(Solicitacao.endereco),
-]
+    selectinload(Solicitacao.cliente),
+    selectinload(Solicitacao.propostas),
+)
 
 
-def _request_to_dict(s: Solicitacao) -> dict:
+def _request_to_dict(s: Solicitacao, current_user: Optional[Usuario] = None) -> dict:
+    minha_proposta = None
+    if current_user and current_user.tipo_usuario in ("PRESTADOR", "AMBOS"):
+        prestador_id = current_user.prestador.id if current_user.prestador else None
+        if prestador_id:
+            minha_proposta = next(
+                (
+                    p
+                    for p in s.propostas
+                    if p.prestador_id == prestador_id
+                    and p.status in ("ENVIADA", "CONTRAPROPOSTA")
+                ),
+                None,
+            )
+
     return {
         "id": s.id,
         "titulo": s.titulo,
@@ -34,11 +51,15 @@ def _request_to_dict(s: Solicitacao) -> dict:
             "id": s.cliente.id,
             "nome": s.cliente.nome,
             "foto_perfil": s.cliente.foto_perfil,
-        } if s.cliente else None,
+        }
+        if s.cliente
+        else None,
         "categoria": {
             "id": s.categoria.id,
             "nome": s.categoria.nome,
-        } if s.categoria else None,
+        }
+        if s.categoria
+        else None,
         "endereco": {
             "id": s.endereco.id,
             "rua": s.endereco.rua,
@@ -46,7 +67,17 @@ def _request_to_dict(s: Solicitacao) -> dict:
             "bairro": s.endereco.bairro,
             "cidade": s.endereco.cidade,
             "estado": s.endereco.estado,
-        } if s.endereco else None,
+        }
+        if s.endereco
+        else None,
+        "total_propostas": len(s.propostas),
+        "minha_proposta": {
+            "id": minha_proposta.id,
+            "status": minha_proposta.status,
+            "valor": float(minha_proposta.valor) if minha_proposta.valor else None,
+        }
+        if minha_proposta
+        else None,
     }
 
 
@@ -59,7 +90,6 @@ async def create_request(
     if current_user.tipo_usuario not in ("CLIENTE", "AMBOS"):
         return error_response("FORBIDDEN", "Apenas clientes podem criar solicitações", status_code=403)
 
-    # Check open request limit
     count_result = await db.execute(
         select(func.count()).select_from(Solicitacao).where(
             Solicitacao.cliente_id == current_user.id,
@@ -74,14 +104,12 @@ async def create_request(
             status_code=400,
         )
 
-    # Validate address ownership
     addr_result = await db.execute(
         select(Endereco).where(Endereco.id == body.endereco_id, Endereco.usuario_id == current_user.id)
     )
     if not addr_result.scalar_one_or_none():
         return error_response("NOT_FOUND", "Endereço não encontrado", field="endereco_id", status_code=404)
 
-    # Validate category
     cat_result = await db.execute(select(Categoria).where(Categoria.id == body.categoria_id, Categoria.is_ativo == True))
     if not cat_result.scalar_one_or_none():
         return error_response("NOT_FOUND", "Categoria não encontrada", field="categoria_id", status_code=404)
@@ -97,8 +125,13 @@ async def create_request(
     )
     db.add(solicitacao)
     await db.commit()
-    await db.refresh(solicitacao)
-    return success_response(_request_to_dict(solicitacao), status_code=201)
+    result = await db.execute(
+        select(Solicitacao)
+        .where(Solicitacao.id == solicitacao.id)
+        .options(*_LOAD_OPTS)
+    )
+    solicitacao = result.scalar_one()
+    return success_response(_request_to_dict(solicitacao, current_user), status_code=201)
 
 
 @router.get("")
@@ -112,14 +145,16 @@ async def list_requests(
     if current_user.tipo_usuario in ("CLIENTE",):
         query = select(Solicitacao).where(Solicitacao.cliente_id == current_user.id)
     elif current_user.tipo_usuario == "PRESTADOR":
-        # Prestadores see their own proposals' requests
         query = select(Solicitacao).where(Solicitacao.status.in_(["ABERTA", "EM_NEGOCIACAO"]))
     else:
-        # AMBOS - see their own requests
         query = select(Solicitacao).where(Solicitacao.cliente_id == current_user.id)
 
     if status:
-        query = query.where(Solicitacao.status == status)
+        statuses = [item.strip() for item in status.split(",") if item.strip()]
+        if len(statuses) == 1:
+            query = query.where(Solicitacao.status == statuses[0])
+        elif statuses:
+            query = query.where(Solicitacao.status.in_(statuses))
     if cursor:
         query = query.where(Solicitacao.criado_em < cursor)
 
@@ -132,7 +167,7 @@ async def list_requests(
     next_cursor = page[-1].criado_em.isoformat() if has_more and page else None
 
     return success_response(
-        [_request_to_dict(s) for s in page],
+        [_request_to_dict(s, current_user) for s in page],
         meta={"has_more": has_more, "next_cursor": next_cursor},
     )
 
@@ -176,7 +211,7 @@ async def list_available_requests(
     next_cursor = page[-1].criado_em.isoformat() if has_more and page else None
 
     return success_response(
-        [_request_to_dict(s) for s in page],
+        [_request_to_dict(s, current_user) for s in page],
         meta={"has_more": has_more, "next_cursor": next_cursor},
     )
 
@@ -194,35 +229,10 @@ async def get_request(
     if not sol:
         return error_response("NOT_FOUND", "Solicitação não encontrada", status_code=404)
 
-    # Only client or prestador can see
     if sol.cliente_id != current_user.id and current_user.tipo_usuario not in ("PRESTADOR", "AMBOS"):
         return error_response("FORBIDDEN", "Acesso negado", status_code=403)
 
-    data = _request_to_dict(sol)
-
-    # Se for prestador, indica se já enviou proposta ativa para esta solicitação
-    if current_user.tipo_usuario in ("PRESTADOR", "AMBOS"):
-        pres_result = await db.execute(
-            select(Prestador).where(Prestador.usuario_id == current_user.id)
-        )
-        prestador = pres_result.scalar_one_or_none()
-        if prestador:
-            prop_result = await db.execute(
-                select(Proposta).where(
-                    Proposta.solicitacao_id == sol.id,
-                    Proposta.prestador_id == prestador.id,
-                    Proposta.status.in_(["ENVIADA", "CONTRAPROPOSTA"]),
-                )
-            )
-            prop = prop_result.scalar_one_or_none()
-            if prop:
-                data["minha_proposta"] = {
-                    "id": prop.id,
-                    "status": prop.status,
-                    "valor": float(prop.valor) if prop.valor else None,
-                }
-
-    return success_response(data)
+    return success_response(_request_to_dict(sol, current_user))
 
 
 @router.patch("/{request_id}/cancel")
@@ -231,7 +241,9 @@ async def cancel_request(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(select(Solicitacao).where(Solicitacao.id == request_id))
+    result = await db.execute(
+        select(Solicitacao).where(Solicitacao.id == request_id).options(*_LOAD_OPTS)
+    )
     sol = result.scalar_one_or_none()
     if not sol:
         return error_response("NOT_FOUND", "Solicitação não encontrada", status_code=404)
@@ -244,4 +256,4 @@ async def cancel_request(
 
     sol.status = "CANCELADA"
     await db.commit()
-    return success_response(_request_to_dict(sol))
+    return success_response(_request_to_dict(sol, current_user))
