@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from sqlalchemy import (
     Column, String, Boolean, Text, Integer, Numeric, DateTime,
-    ForeignKey, UniqueConstraint, CheckConstraint, Time, JSON, Index,
+    ForeignKey, UniqueConstraint, CheckConstraint, Time, JSON, Index, Table,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
@@ -31,6 +31,8 @@ class Usuario(Base):
     is_ativo = Column(Boolean, default=True)
     is_verificado = Column(Boolean, default=False)
     ultimo_login = Column(DateTime)
+    reset_token = Column(String(255), nullable=True)
+    reset_token_expires = Column(DateTime, nullable=True)
     criado_em = Column(DateTime, default=func.now())
     atualizado_em = Column(DateTime, default=func.now(), onupdate=func.now())
 
@@ -60,6 +62,14 @@ class Endereco(Base):
     solicitacoes = relationship("Solicitacao", back_populates="endereco")
 
 
+prestador_categorias = Table(
+    "prestador_categorias",
+    Base.metadata,
+    Column("prestador_id", UUID(as_uuid=False), ForeignKey("prestadores.id", ondelete="CASCADE"), primary_key=True),
+    Column("categoria_id", UUID(as_uuid=False), ForeignKey("categorias.id", ondelete="CASCADE"), primary_key=True),
+)
+
+
 class Prestador(Base):
     __tablename__ = "prestadores"
     id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
@@ -80,6 +90,7 @@ class Prestador(Base):
         "DisponibilidadePrestador", back_populates="prestador", cascade="all, delete-orphan"
     )
     bloqueios = relationship("BloqueioAgenda", back_populates="prestador", cascade="all, delete-orphan")
+    categorias = relationship("Categoria", secondary=prestador_categorias)
 
 
 class Categoria(Base):

@@ -15,6 +15,16 @@ router = APIRouter()
 
 
 def _prestador_to_dict(p: Prestador) -> dict:
+    usuario = p.usuario
+    enderecos = sorted(
+        usuario.enderecos if usuario else [],
+        key=lambda e: e.criado_em.isoformat() if e.criado_em else "",
+        reverse=True,
+    )
+    endereco = next(
+        (e for e in enderecos if e.latitude is not None and e.longitude is not None),
+        enderecos[0] if enderecos else None,
+    )
     servicos_ativos = [servico for servico in p.servicos if servico.is_ativo]
     categorias = sorted(
         {
@@ -28,18 +38,24 @@ def _prestador_to_dict(p: Prestador) -> dict:
         for servico in servicos_ativos
         if servico.preco_base is not None
     ]
-    endereco = p.usuario.enderecos[0] if p.usuario and p.usuario.enderecos else None
 
     return {
         "id": p.id,
         "usuario_id": p.usuario_id,
-        "nome": p.usuario.nome if p.usuario else "Prestador",
-        "foto_perfil": p.usuario.foto_perfil if p.usuario else None,
+        "nome": usuario.nome if usuario else "Prestador",
+        "foto_perfil": usuario.foto_perfil if usuario else None,
         "usuario": {
-            "id": p.usuario.id if p.usuario else p.usuario_id,
-            "nome": p.usuario.nome if p.usuario else "Prestador",
-            "foto_perfil": p.usuario.foto_perfil if p.usuario else None,
-            "is_verificado": p.usuario.is_verificado if p.usuario else False,
+            "id": usuario.id,
+            "nome": usuario.nome,
+            "foto_perfil": usuario.foto_perfil,
+            "is_verificado": usuario.is_verificado,
+        }
+        if usuario
+        else {
+            "id": p.usuario_id,
+            "nome": "Prestador",
+            "foto_perfil": None,
+            "is_verificado": False,
         },
         "descricao": p.descricao,
         "avaliacao": float(p.avaliacao) if p.avaliacao else 0,
@@ -48,13 +64,19 @@ def _prestador_to_dict(p: Prestador) -> dict:
         "taxa_cancelamento": float(p.taxa_cancelamento) if p.taxa_cancelamento else 0,
         "tempo_resposta_minutos": p.tempo_resposta_minutos,
         "is_ativo": p.is_ativo,
-        "is_verificado": p.usuario.is_verificado if p.usuario else False,
+        "is_verificado": usuario.is_verificado if usuario else False,
         "categorias": categorias,
+        "minhas_categorias": [{"id": c.id, "nome": c.nome} for c in p.categorias],
+        "categoria_ids": [c.id for c in p.categorias],
         "tipo_servico": categorias[0] if categorias else None,
         "preco_from": min(precos) if precos else None,
         "cidade": endereco.cidade if endereco else None,
-        "latitude": float(endereco.latitude) if endereco and endereco.latitude else None,
-        "longitude": float(endereco.longitude) if endereco and endereco.longitude else None,
+        "latitude": float(endereco.latitude)
+        if endereco and endereco.latitude is not None
+        else None,
+        "longitude": float(endereco.longitude)
+        if endereco and endereco.longitude is not None
+        else None,
         "servicos": [
             {
                 "id": servico.id,
@@ -74,6 +96,7 @@ def _provider_options():
     return (
         selectinload(Prestador.usuario).selectinload(Usuario.enderecos),
         selectinload(Prestador.servicos).selectinload(Servico.categoria),
+        selectinload(Prestador.categorias),
     )
 
 
@@ -119,10 +142,15 @@ async def update_my_provider_profile(
         prestador.descricao = body.descricao
     if body.is_ativo is not None:
         prestador.is_ativo = body.is_ativo
+    if body.categoria_ids is not None:
+        result = await db.execute(select(Categoria).where(Categoria.id.in_(body.categoria_ids)))
+        prestador.categorias = result.scalars().all()
 
     await db.commit()
     result = await db.execute(
-        select(Prestador).where(Prestador.id == prestador.id).options(*_provider_options())
+        select(Prestador)
+        .where(Prestador.id == prestador.id)
+        .options(*_provider_options())
     )
     prestador = result.scalar_one()
     return success_response(_prestador_to_dict(prestador))
@@ -144,15 +172,20 @@ async def list_providers(
     cursor: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
 ):
-    query = select(Prestador).where(
-        Prestador.is_ativo == True,
-        Prestador.servicos.any(Servico.is_ativo == True),
+    query = (
+        select(Prestador)
+        .join(Prestador.usuario)
+        .where(
+            Prestador.is_ativo == True,
+            Usuario.is_ativo == True,
+            Prestador.servicos.any(Servico.is_ativo == True),
+        )
     )
 
     if q:
         query = query.where(
             or_(
-                Prestador.usuario.has(Usuario.nome.ilike(f"%{q}%")),
+                Usuario.nome.ilike(f"%{q}%"),
                 Prestador.descricao.ilike(f"%{q}%"),
                 Prestador.servicos.any(Servico.titulo.ilike(f"%{q}%")),
                 Prestador.servicos.any(Servico.descricao.ilike(f"%{q}%")),
@@ -201,7 +234,7 @@ async def list_providers(
         )
 
     if verificado is True:
-        query = query.where(Prestador.usuario.has(Usuario.is_verificado == True))
+        query = query.where(Usuario.is_verificado == True)
 
     if cursor:
         query = query.where(Prestador.criado_em < cursor)

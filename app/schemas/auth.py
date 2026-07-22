@@ -34,8 +34,14 @@ class ForgotPasswordRequest(BaseModel):
     email: EmailStr
 
 
+class VerifyCodeRequest(BaseModel):
+    email: EmailStr
+    codigo: str
+
+
 class ResetPasswordRequest(BaseModel):
-    token: str
+    email: EmailStr
+    codigo: str
     nova_senha: str
 
 

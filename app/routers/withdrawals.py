@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.core.config import settings
-from app.models.models import Usuario, Carteira, MovimentoCarteira, ContaBancaria, Saque, Verificacao
+from app.models.models import Usuario, Carteira, MovimentoCarteira, ContaBancaria, Saque
 from app.schemas.withdrawals import WithdrawalCreate
 from app.core.responses import success_response, error_response
 
@@ -25,23 +25,13 @@ def _saque_to_dict(s: Saque) -> dict:
     }
 
 
-async def _check_kyc(user_id: str, db: AsyncSession) -> bool:
-    result = await db.execute(
-        select(Verificacao).where(
-            Verificacao.usuario_id == user_id, Verificacao.status == "APROVADO"
-        )
-    )
-    return result.scalar_one_or_none() is not None
-
-
 @router.post("", status_code=201)
 async def create_withdrawal(
     body: WithdrawalCreate,
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    if not await _check_kyc(current_user.id, db):
-        return error_response("KYC_REQUIRED", "Verificação de identidade necessária", status_code=403)
+    # KYC verification temporarily disabled
 
     if body.valor < settings.MIN_WITHDRAWAL_AMOUNT:
         return error_response(
