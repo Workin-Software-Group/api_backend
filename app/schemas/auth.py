@@ -1,4 +1,4 @@
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 from typing import Optional
 from enum import Enum
 
@@ -13,13 +13,13 @@ class RegisterRequest(BaseModel):
     nome: str
     email: EmailStr
     telefone: Optional[str] = None
-    senha: str
+    senha: str = Field(min_length=8, max_length=128)
     tipo_usuario: TipoUsuario
 
 
 class LoginRequest(BaseModel):
     email: EmailStr
-    senha: str
+    senha: str = Field(min_length=8, max_length=128)
 
 
 class RefreshRequest(BaseModel):
@@ -36,13 +36,13 @@ class ForgotPasswordRequest(BaseModel):
 
 class VerifyCodeRequest(BaseModel):
     email: EmailStr
-    codigo: str
+    codigo: str = Field(pattern=r"^\d{6}$")
 
 
 class ResetPasswordRequest(BaseModel):
     email: EmailStr
-    codigo: str
-    nova_senha: str
+    codigo: str = Field(pattern=r"^\d{6}$")
+    nova_senha: str = Field(min_length=8, max_length=128)
 
 
 class GoogleLoginRequest(BaseModel):

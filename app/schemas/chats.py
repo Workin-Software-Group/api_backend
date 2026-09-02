@@ -1,9 +1,9 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional
 
 
 class SendMessageRequest(BaseModel):
-    mensagem: str
+    mensagem: str = Field(min_length=1, max_length=4_000)
 
 
 class MessageResponse(BaseModel):

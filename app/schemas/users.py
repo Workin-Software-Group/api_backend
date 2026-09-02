@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional
 from datetime import datetime
 
@@ -10,12 +10,12 @@ class UpdateUserRequest(BaseModel):
 
 
 class ChangePasswordRequest(BaseModel):
-    senha_atual: str
-    nova_senha: str
+    senha_atual: str = Field(min_length=1, max_length=128)
+    nova_senha: str = Field(min_length=8, max_length=128)
 
 
 class DeleteAccountRequest(BaseModel):
-    senha: str
+    senha: str = Field(min_length=1, max_length=128)
 
 
 class UsuarioResponse(BaseModel):

@@ -6,7 +6,7 @@ from sqlalchemy import select
 from typing import Optional
 from datetime import datetime, timezone
 from app.core.database import get_db, AsyncSessionLocal
-from app.core.dependencies import get_current_user
+from app.core.dependencies import get_current_user, is_session_active, is_token_blacklisted
 from app.core.security import decode_token
 from app.models.models import Usuario, Prestador, OrdemServico, Chat, Mensagem
 from app.schemas.chats import SendMessageRequest
@@ -218,8 +218,25 @@ class ConnectionManager:
 manager = ConnectionManager()
 
 
+def _websocket_token(websocket: WebSocket) -> str | None:
+    authorization = websocket.headers.get("authorization", "")
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() == "bearer" and token:
+        return token
+
+    # Browsers cannot set Authorization during the WebSocket handshake. They may
+    # pass `bearer.<JWT>` as a WebSocket subprotocol without placing it in the URL.
+    protocols = websocket.headers.get("sec-websocket-protocol", "").split(",")
+    for protocol in protocols:
+        protocol = protocol.strip()
+        if protocol.startswith("bearer.") and len(protocol) > len("bearer."):
+            return protocol[len("bearer."):]
+    return None
+
+
 @router.websocket("/ws/chats/{chat_id}")
-async def websocket_chat(chat_id: str, websocket: WebSocket, token: str = None):
+async def websocket_chat(chat_id: str, websocket: WebSocket):
+    token = _websocket_token(websocket)
     if not token:
         await websocket.close(code=4001)
         return
@@ -231,12 +248,22 @@ async def websocket_chat(chat_id: str, websocket: WebSocket, token: str = None):
             await websocket.close(code=4001)
             return
         user_id = payload.get("sub")
+        session_id = payload.get("sid")
+        if not user_id or not session_id:
+            await websocket.close(code=4001)
+            return
     except JWTError:
         await websocket.close(code=4001)
         return
 
     async with AsyncSessionLocal() as db:
-        user_result = await db.execute(select(Usuario).where(Usuario.id == user_id))
+        if await is_token_blacklisted(token) or not await is_session_active(user_id, session_id):
+            await websocket.close(code=4001)
+            return
+
+        user_result = await db.execute(
+            select(Usuario).where(Usuario.id == user_id, Usuario.is_ativo == True)
+        )
         user = user_result.scalar_one_or_none()
         if not user:
             await websocket.close(code=4003)
@@ -258,7 +285,7 @@ async def websocket_chat(chat_id: str, websocket: WebSocket, token: str = None):
             except (json.JSONDecodeError, KeyError):
                 continue
 
-            if not text or _check_fraud(text):
+            if not isinstance(text, str) or not text or len(text) > 4_000 or _check_fraud(text):
                 await websocket.send_json({"error": "Mensagem inválida ou contém dados suspeitos"})
                 continue
 

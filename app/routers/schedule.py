@@ -29,6 +29,13 @@ def _block_to_dict(b: BloqueioAgenda) -> dict:
     }
 
 
+def _public_block_to_dict(b: BloqueioAgenda) -> dict:
+    return {
+        "inicio": b.inicio.isoformat() if b.inicio else None,
+        "fim": b.fim.isoformat() if b.fim else None,
+    }
+
+
 @router.get("/availability/{prestador_id}")
 async def get_availability(prestador_id: str, db: AsyncSession = Depends(get_db)):
     result = await db.execute(
@@ -185,6 +192,6 @@ async def get_available_slots(prestador_id: str, db: AsyncSession = Depends(get_
     return success_response(
         {
             "disponibilidade": [_slot_to_dict(s) for s in slots],
-            "bloqueios": [_block_to_dict(b) for b in blocks],
+            "bloqueios": [_public_block_to_dict(b) for b in blocks],
         }
     )

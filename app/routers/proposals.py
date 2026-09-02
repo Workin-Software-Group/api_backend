@@ -131,7 +131,12 @@ async def counter_proposal(
     is_client = sol and sol.cliente_id == current_user.id
     is_provider = prestador and proposta.prestador_id == prestador.id
 
-    if not is_client and not is_provider:
+    # A contraproposta deve ser enviada pela contraparte de quem criou a rodada atual.
+    sender_is_provider = proposta.rodada_negociacao % 2 == 1
+    can_counter = (sender_is_provider and is_client) or (
+        not sender_is_provider and is_provider
+    )
+    if not can_counter:
         return error_response("FORBIDDEN", "Acesso negado", status_code=403)
 
     proposta.status = "CANCELADA"
@@ -214,6 +219,22 @@ async def get_proposal_history(
     )
     proposta = result.scalar_one_or_none()
     if not proposta:
+        return error_response("NOT_FOUND", "Proposta não encontrada", status_code=404)
+
+    sol_result = await db.execute(
+        select(Solicitacao).where(Solicitacao.id == proposta.solicitacao_id)
+    )
+    solicitacao = sol_result.scalar_one_or_none()
+    pres_result = await db.execute(
+        select(Prestador).where(Prestador.usuario_id == current_user.id)
+    )
+    prestador = pres_result.scalar_one_or_none()
+    is_authorized = solicitacao and (
+        solicitacao.cliente_id == current_user.id
+        or (prestador and proposta.prestador_id == prestador.id)
+    )
+    if not is_authorized:
+        # Evita confirmar a existência de negociações de terceiros.
         return error_response("NOT_FOUND", "Proposta não encontrada", status_code=404)
 
     # Get full chain

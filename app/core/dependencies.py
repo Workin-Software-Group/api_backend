@@ -28,6 +28,12 @@ async def get_current_user(
                 detail={"code": "INVALID_TOKEN", "message": "Token inválido"},
             )
         user_id = payload.get("sub")
+        session_id = payload.get("sid")
+        if not user_id or not session_id:
+            raise HTTPException(
+                status_code=401,
+                detail={"code": "INVALID_TOKEN", "message": "Token inválido"},
+            )
     except JWTError:
         raise HTTPException(
             status_code=401,
@@ -39,6 +45,12 @@ async def get_current_user(
         raise HTTPException(
             status_code=401,
             detail={"code": "TOKEN_REVOKED", "message": "Token revogado"},
+        )
+
+    if not await is_session_active(user_id, session_id):
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "SESSION_REVOKED", "message": "Sessão encerrada"},
         )
 
     result = await db.execute(
@@ -57,6 +69,7 @@ async def get_current_user(
             status_code=403,
             detail={"code": "ACCOUNT_INACTIVE", "message": "Conta inativa"},
         )
+    user._session_id = session_id
     return user
 
 
@@ -75,3 +88,37 @@ async def is_token_blacklisted(token: str) -> bool:
 
 async def blacklist_token(token: str, expires_in: int = 2592000):
     await redis_client.setex(f"blacklist:{token}", expires_in, "1")
+
+
+def _session_key(user_id: str, session_id: str) -> str:
+    return f"session:{user_id}:{session_id}"
+
+
+async def create_session(user_id: str, session_id: str):
+    expires_in = settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400
+    await redis_client.setex(_session_key(user_id, session_id), expires_in, "1")
+    await redis_client.sadd(f"user_sessions:{user_id}", session_id)
+    await redis_client.expire(f"user_sessions:{user_id}", expires_in)
+
+
+async def is_session_active(user_id: str, session_id: str) -> bool:
+    return await redis_client.exists(_session_key(user_id, session_id)) > 0
+
+
+async def revoke_session(user_id: str, session_id: str):
+    await redis_client.delete(_session_key(user_id, session_id))
+    await redis_client.srem(f"user_sessions:{user_id}", session_id)
+
+
+async def revoke_other_sessions(user_id: str, current_session_id: str):
+    session_ids = await redis_client.smembers(f"user_sessions:{user_id}")
+    for session_id in session_ids:
+        if session_id != current_session_id:
+            await revoke_session(user_id, session_id)
+
+
+async def revoke_all_sessions(user_id: str):
+    session_ids = await redis_client.smembers(f"user_sessions:{user_id}")
+    for session_id in session_ids:
+        await redis_client.delete(_session_key(user_id, session_id))
+    await redis_client.delete(f"user_sessions:{user_id}")

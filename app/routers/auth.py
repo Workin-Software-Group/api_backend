@@ -1,5 +1,9 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
+import hashlib
+import hmac
 import logging
+import secrets
+import uuid
 
 logger = logging.getLogger(__name__)
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -8,7 +12,14 @@ from datetime import datetime, timedelta
 import httpx
 from app.core.database import get_db
 from app.core.security import hash_password, verify_password, create_access_token, create_refresh_token, decode_token
-from app.core.dependencies import blacklist_token, redis_client, get_current_user
+from app.core.dependencies import (
+    create_session,
+    get_current_user,
+    is_session_active,
+    redis_client,
+    revoke_all_sessions,
+    revoke_session,
+)
 from app.core.config import settings
 from app.models.models import Usuario, Prestador, Carteira
 from app.schemas.auth import (
@@ -19,9 +30,37 @@ from app.schemas.auth import (
 from app.core.responses import success_response, error_response
 from app.core.email import send_reset_password_email
 from jose import JWTError
-import random
 
 router = APIRouter()
+
+
+def _reset_code_digest(email: str, code: str) -> str:
+    value = f"password-reset:{email.lower()}:{code}".encode()
+    return hmac.new(settings.JWT_SECRET.encode(), value, hashlib.sha256).hexdigest()
+
+
+def _reset_attempt_key(email: str) -> str:
+    return f"password_reset_attempts:{email.lower()}"
+
+
+async def _consume_reset_attempt(email: str) -> bool:
+    key = _reset_attempt_key(email)
+    attempts = await redis_client.incr(key)
+    if attempts == 1:
+        await redis_client.expire(
+            key, settings.PASSWORD_RESET_CODE_EXPIRE_MINUTES * 60
+        )
+    return attempts <= settings.PASSWORD_RESET_MAX_ATTEMPTS
+
+
+async def _issue_tokens(user_id: str, session_id: str | None = None) -> tuple[str, str, str]:
+    session_id = session_id or str(uuid.uuid4())
+    access_token = create_access_token(user_id, session_id)
+    refresh_token = create_refresh_token(user_id, session_id)
+    expire_seconds = settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400
+    await create_session(user_id, session_id)
+    await redis_client.setex(f"refresh:{refresh_token}", expire_seconds, session_id)
+    return access_token, refresh_token, session_id
 
 
 @router.post("/register", status_code=201)
@@ -52,11 +91,7 @@ async def register(body: RegisterRequest, db: AsyncSession = Depends(get_db)):
     await db.commit()
     await db.refresh(user)
 
-    access_token = create_access_token(user.id)
-    refresh_token = create_refresh_token(user.id)
-
-    expire_seconds = settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400
-    await redis_client.setex(f"refresh:{refresh_token}", expire_seconds, user.id)
+    access_token, refresh_token, _ = await _issue_tokens(user.id)
 
     return success_response(
         {
@@ -88,11 +123,7 @@ async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
     user.ultimo_login = datetime.utcnow()
     await db.commit()
 
-    access_token = create_access_token(user.id)
-    refresh_token = create_refresh_token(user.id)
-
-    expire_seconds = settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400
-    await redis_client.setex(f"refresh:{refresh_token}", expire_seconds, user.id)
+    access_token, refresh_token, _ = await _issue_tokens(user.id)
 
     return success_response(
         {
@@ -116,11 +147,14 @@ async def refresh(body: RefreshRequest, db: AsyncSession = Depends(get_db)):
         if payload.get("type") != "refresh":
             return error_response("INVALID_TOKEN", "Token inválido", status_code=401)
         user_id = payload.get("sub")
+        session_id = payload.get("sid")
+        if not user_id or not session_id:
+            return error_response("INVALID_TOKEN", "Token inválido", status_code=401)
     except JWTError:
         return error_response("INVALID_TOKEN", "Token inválido ou expirado", status_code=401)
 
-    stored = await redis_client.get(f"refresh:{body.refresh_token}")
-    if not stored:
+    stored = await redis_client.getdel(f"refresh:{body.refresh_token}")
+    if not stored or stored != session_id or not await is_session_active(user_id, session_id):
         return error_response("TOKEN_REVOKED", "Token revogado ou expirado", status_code=401)
 
     result = await db.execute(select(Usuario).where(Usuario.id == user_id))
@@ -128,12 +162,8 @@ async def refresh(body: RefreshRequest, db: AsyncSession = Depends(get_db)):
     if not user or not user.is_ativo:
         return error_response("USER_NOT_FOUND", "Usuário não encontrado", status_code=401)
 
-    # Rotate refresh token
-    await redis_client.delete(f"refresh:{body.refresh_token}")
-    new_access = create_access_token(user.id)
-    new_refresh = create_refresh_token(user.id)
-    expire_seconds = settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400
-    await redis_client.setex(f"refresh:{new_refresh}", expire_seconds, user.id)
+    # Rotate refresh token while preserving the same authenticated session.
+    new_access, new_refresh, _ = await _issue_tokens(user.id, session_id)
 
     return success_response({"access_token": new_access, "refresh_token": new_refresh})
 
@@ -144,13 +174,9 @@ async def logout(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    try:
-        payload = decode_token(body.refresh_token)
-        if payload.get("type") == "refresh" and payload.get("sub") == current_user.id:
-            await redis_client.delete(f"refresh:{body.refresh_token}")
-            await blacklist_token(body.refresh_token)
-    except JWTError:
-        pass
+    # O access token já autenticou a requisição; encerrar a sessão não deve
+    # depender de um refresh token ainda estar disponível no cliente.
+    await revoke_session(current_user.id, current_user._session_id)
     return success_response({"message": "Logout realizado com sucesso"})
 
 
@@ -160,9 +186,12 @@ async def forgot_password(body: ForgotPasswordRequest, db: AsyncSession = Depend
     user = result.scalar_one_or_none()
 
     if user:
-        codigo = str(random.randint(100000, 999999))
-        user.reset_token = codigo
-        user.reset_token_expires = datetime.utcnow() + timedelta(hours=1)
+        codigo = f"{secrets.randbelow(1_000_000):06d}"
+        user.reset_token = _reset_code_digest(body.email, codigo)
+        user.reset_token_expires = datetime.utcnow() + timedelta(
+            minutes=settings.PASSWORD_RESET_CODE_EXPIRE_MINUTES
+        )
+        await redis_client.delete(_reset_attempt_key(body.email))
         await db.commit()
         await send_reset_password_email(to=user.email, codigo=codigo)
 
@@ -174,7 +203,12 @@ async def verify_reset_code(body: VerifyCodeRequest, db: AsyncSession = Depends(
     result = await db.execute(select(Usuario).where(Usuario.email == body.email))
     user = result.scalar_one_or_none()
 
-    if not user or user.reset_token != body.codigo:
+    if not await _consume_reset_attempt(body.email):
+        return error_response("TOO_MANY_ATTEMPTS", "Muitas tentativas. Solicite um novo código.", status_code=429)
+
+    if not user or not user.reset_token or not hmac.compare_digest(
+        user.reset_token, _reset_code_digest(body.email, body.codigo)
+    ):
         return error_response("INVALID_CODE", "Código inválido", status_code=400)
 
     if not user.reset_token_expires or datetime.utcnow() > user.reset_token_expires:
@@ -224,11 +258,7 @@ async def google_login(body: GoogleLoginRequest, db: AsyncSession = Depends(get_
     user.ultimo_login = datetime.utcnow()
     await db.commit()
 
-    access_token = create_access_token(user.id)
-    refresh_token = create_refresh_token(user.id)
-
-    expire_seconds = settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400
-    await redis_client.setex(f"refresh:{refresh_token}", expire_seconds, user.id)
+    access_token, refresh_token, _ = await _issue_tokens(user.id)
 
     return success_response({
         "access_token": access_token,
@@ -292,11 +322,7 @@ async def google_register(body: GoogleRegisterRequest, db: AsyncSession = Depend
     await db.commit()
     await db.refresh(user)
 
-    access_token = create_access_token(user.id)
-    refresh_token = create_refresh_token(user.id)
-
-    expire_seconds = settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400
-    await redis_client.setex(f"refresh:{refresh_token}", expire_seconds, user.id)
+    access_token, refresh_token, _ = await _issue_tokens(user.id)
 
     return success_response(
         {
@@ -319,7 +345,12 @@ async def reset_password(body: ResetPasswordRequest, db: AsyncSession = Depends(
     result = await db.execute(select(Usuario).where(Usuario.email == body.email))
     user = result.scalar_one_or_none()
 
-    if not user or user.reset_token != body.codigo:
+    if not await _consume_reset_attempt(body.email):
+        return error_response("TOO_MANY_ATTEMPTS", "Muitas tentativas. Solicite um novo código.", status_code=429)
+
+    if not user or not user.reset_token or not hmac.compare_digest(
+        user.reset_token, _reset_code_digest(body.email, body.codigo)
+    ):
         return error_response("INVALID_CODE", "Código inválido", status_code=400)
 
     if not user.reset_token_expires or datetime.utcnow() > user.reset_token_expires:
@@ -328,6 +359,8 @@ async def reset_password(body: ResetPasswordRequest, db: AsyncSession = Depends(
     user.senha_hash = hash_password(body.nova_senha)
     user.reset_token = None
     user.reset_token_expires = None
+    await redis_client.delete(_reset_attempt_key(body.email))
+    await revoke_all_sessions(user.id)
     await db.commit()
 
     return success_response({"message": "Senha redefinida com sucesso"})

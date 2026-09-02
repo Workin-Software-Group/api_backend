@@ -2,7 +2,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.core.database import get_db
-from app.core.dependencies import get_current_user
+from app.core.dependencies import (
+    get_current_user,
+    is_session_active,
+    redis_client,
+    revoke_all_sessions,
+    revoke_other_sessions as revoke_other_user_sessions,
+    revoke_session as revoke_user_session,
+)
 from app.core.security import verify_password, hash_password
 from app.models.models import Usuario, Prestador
 from app.schemas.users import UpdateUserRequest, ChangePasswordRequest, DeleteAccountRequest
@@ -58,8 +65,9 @@ async def change_password(
         return error_response("WRONG_PASSWORD", "Senha atual incorreta", field="senha_atual", status_code=400)
 
     current_user.senha_hash = hash_password(body.nova_senha)
+    await revoke_all_sessions(current_user.id)
     await db.commit()
-    return success_response({"message": "Senha alterada com sucesso"})
+    return success_response({"message": "Senha alterada. Faça login novamente."})
 
 
 @router.get("/me/security-score")
@@ -85,20 +93,22 @@ async def get_security_score(current_user: Usuario = Depends(get_current_user)):
 
 @router.get("/me/sessions")
 async def list_sessions(current_user: Usuario = Depends(get_current_user)):
+    session_ids = await redis_client.smembers(f"user_sessions:{current_user.id}")
     return success_response(
         {
             "sessions": [
                 {
-                    "id": "current",
-                    "device": "Este dispositivo",
-                    "location": "Sessão atual",
-                    "time_ago": "Agora",
-                    "is_current": True,
-                    "device_type": "phone",
+                    "id": session_id,
+                    "device": "Sessão autenticada",
+                    "location": None,
+                    "time_ago": None,
+                    "is_current": session_id == current_user._session_id,
+                    "device_type": None,
                     "last_login": current_user.ultimo_login.isoformat()
                     if current_user.ultimo_login
                     else None,
                 }
+                for session_id in sorted(session_ids)
             ]
         }
     )
@@ -106,6 +116,7 @@ async def list_sessions(current_user: Usuario = Depends(get_current_user)):
 
 @router.delete("/me/sessions")
 async def revoke_other_sessions(current_user: Usuario = Depends(get_current_user)):
+    await revoke_other_user_sessions(current_user.id, current_user._session_id)
     return success_response({"message": "Outras sessões encerradas"})
 
 
@@ -114,12 +125,15 @@ async def revoke_session(
     session_id: str,
     current_user: Usuario = Depends(get_current_user),
 ):
-    if session_id == "current":
+    if session_id == current_user._session_id:
         return error_response(
             "CURRENT_SESSION",
-            "Não é possível encerrar a sessão atual por aqui",
+            "Use logout para encerrar a sessão atual",
             status_code=400,
         )
+    if not await is_session_active(current_user.id, session_id):
+        return error_response("NOT_FOUND", "Sessão não encontrada", status_code=404)
+    await revoke_user_session(current_user.id, session_id)
     return success_response({"message": "Sessão encerrada"})
 
 
@@ -155,6 +169,7 @@ async def delete_account(
         return error_response("WRONG_PASSWORD", "Senha incorreta", field="senha", status_code=400)
 
     current_user.is_ativo = False
+    await revoke_all_sessions(current_user.id)
     await db.commit()
     return success_response({"message": "Conta desativada com sucesso"})
 

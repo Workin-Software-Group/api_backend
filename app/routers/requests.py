@@ -60,14 +60,22 @@ def _request_to_dict(s: Solicitacao, current_user: Optional[Usuario] = None) -> 
         }
         if s.categoria
         else None,
-        "endereco": {
-            "id": s.endereco.id,
-            "rua": s.endereco.rua,
-            "numero": s.endereco.numero,
-            "bairro": s.endereco.bairro,
-            "cidade": s.endereco.cidade,
-            "estado": s.endereco.estado,
-        }
+        "endereco": (
+            {
+                "id": s.endereco.id,
+                "rua": s.endereco.rua,
+                "numero": s.endereco.numero,
+                "bairro": s.endereco.bairro,
+                "cidade": s.endereco.cidade,
+                "estado": s.endereco.estado,
+            }
+            if current_user and s.cliente_id == current_user.id
+            else {
+                "bairro": s.endereco.bairro,
+                "cidade": s.endereco.cidade,
+                "estado": s.endereco.estado,
+            }
+        )
         if s.endereco
         else None,
         "total_propostas": len(s.propostas),

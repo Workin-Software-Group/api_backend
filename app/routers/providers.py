@@ -14,7 +14,7 @@ from app.schemas.providers import UpdateProviderRequest
 router = APIRouter()
 
 
-def _prestador_to_dict(p: Prestador) -> dict:
+def _prestador_to_dict(p: Prestador, include_exact_location: bool = False) -> dict:
     usuario = p.usuario
     enderecos = sorted(
         usuario.enderecos if usuario else [],
@@ -72,10 +72,10 @@ def _prestador_to_dict(p: Prestador) -> dict:
         "preco_from": min(precos) if precos else None,
         "cidade": endereco.cidade if endereco else None,
         "latitude": float(endereco.latitude)
-        if endereco and endereco.latitude is not None
+        if include_exact_location and endereco and endereco.latitude is not None
         else None,
         "longitude": float(endereco.longitude)
-        if endereco and endereco.longitude is not None
+        if include_exact_location and endereco and endereco.longitude is not None
         else None,
         "servicos": [
             {
@@ -117,7 +117,7 @@ async def get_my_provider_profile(
     if not prestador:
         return error_response("NOT_FOUND", "Perfil de prestador não encontrado", status_code=404)
 
-    return success_response(_prestador_to_dict(prestador))
+    return success_response(_prestador_to_dict(prestador, include_exact_location=True))
 
 
 @router.put("/me")

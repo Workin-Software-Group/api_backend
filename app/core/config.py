@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     STRIPE_WEBHOOK_SECRET: str = ""
 
     GOOGLE_CLIENT_ID: str = ""
+    SEARCHIA_API_KEY: str = ""
+
+    PASSWORD_RESET_CODE_EXPIRE_MINUTES: int = 15
+    PASSWORD_RESET_MAX_ATTEMPTS: int = 5
 
     CORS_ORIGINS: List[str] = ["http://localhost:3000"]
 
