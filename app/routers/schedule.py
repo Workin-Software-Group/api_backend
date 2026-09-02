@@ -33,7 +33,10 @@ def _block_to_dict(b: BloqueioAgenda) -> dict:
 async def get_availability(prestador_id: str, db: AsyncSession = Depends(get_db)):
     result = await db.execute(
         select(DisponibilidadePrestador)
+        .join(DisponibilidadePrestador.prestador)
+        .join(Prestador.usuario)
         .where(DisponibilidadePrestador.prestador_id == prestador_id)
+        .where(Prestador.is_ativo == True, Usuario.is_ativo == True)
         .order_by(DisponibilidadePrestador.dia_semana)
     )
     slots = result.scalars().all()
@@ -155,14 +158,26 @@ async def delete_block(
 async def get_available_slots(prestador_id: str, db: AsyncSession = Depends(get_db)):
     # Return availability minus blocks for the next 30 days
     slots_result = await db.execute(
-        select(DisponibilidadePrestador).where(DisponibilidadePrestador.prestador_id == prestador_id)
+        select(DisponibilidadePrestador)
+        .join(DisponibilidadePrestador.prestador)
+        .join(Prestador.usuario)
+        .where(
+            DisponibilidadePrestador.prestador_id == prestador_id,
+            Prestador.is_ativo == True,
+            Usuario.is_ativo == True,
+        )
     )
     slots = slots_result.scalars().all()
 
     blocks_result = await db.execute(
-        select(BloqueioAgenda).where(
+        select(BloqueioAgenda)
+        .join(BloqueioAgenda.prestador)
+        .join(Prestador.usuario)
+        .where(
             BloqueioAgenda.prestador_id == prestador_id,
             BloqueioAgenda.fim >= datetime.utcnow(),
+            Prestador.is_ativo == True,
+            Usuario.is_ativo == True,
         )
     )
     blocks = blocks_result.scalars().all()

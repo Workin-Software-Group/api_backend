@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 import httpx
 from app.core.database import get_db
 from app.core.security import hash_password, verify_password, create_access_token, create_refresh_token, decode_token
-from app.core.dependencies import blacklist_token, redis_client
+from app.core.dependencies import blacklist_token, redis_client, get_current_user
 from app.core.config import settings
 from app.models.models import Usuario, Prestador, Carteira
 from app.schemas.auth import (
@@ -139,10 +139,14 @@ async def refresh(body: RefreshRequest, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/logout")
-async def logout(body: LogoutRequest, db: AsyncSession = Depends(get_db)):
+async def logout(
+    body: LogoutRequest,
+    current_user: Usuario = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
     try:
         payload = decode_token(body.refresh_token)
-        if payload.get("type") == "refresh":
+        if payload.get("type") == "refresh" and payload.get("sub") == current_user.id:
             await redis_client.delete(f"refresh:{body.refresh_token}")
             await blacklist_token(body.refresh_token)
     except JWTError:

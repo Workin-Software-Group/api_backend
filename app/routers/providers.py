@@ -272,7 +272,12 @@ async def list_providers(
 async def get_provider(provider_id: str, db: AsyncSession = Depends(get_db)):
     result = await db.execute(
         select(Prestador)
-        .where(Prestador.id == provider_id)
+        .join(Prestador.usuario)
+        .where(
+            Prestador.id == provider_id,
+            Prestador.is_ativo == True,
+            Usuario.is_ativo == True,
+        )
         .options(*_provider_options())
     )
     prestador = result.scalar_one_or_none()

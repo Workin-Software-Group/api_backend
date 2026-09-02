@@ -27,7 +27,13 @@ def _midia_to_dict(m: PortfolioMidia) -> dict:
 async def get_portfolio(prestador_id: str, db: AsyncSession = Depends(get_db)):
     result = await db.execute(
         select(PortfolioMidia)
-        .where(PortfolioMidia.prestador_id == prestador_id)
+        .join(PortfolioMidia.prestador)
+        .join(Prestador.usuario)
+        .where(
+            PortfolioMidia.prestador_id == prestador_id,
+            Prestador.is_ativo == True,
+            Usuario.is_ativo == True,
+        )
         .order_by(PortfolioMidia.criado_em.desc())
     )
     midias = result.scalars().all()
