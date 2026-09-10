@@ -13,6 +13,7 @@ router = APIRouter()
 def _addr_to_dict(addr: Endereco) -> dict:
     return {
         "id": addr.id,
+        "apelido": addr.apelido,
         "rua": addr.rua,
         "numero": addr.numero,
         "bairro": addr.bairro,
@@ -21,6 +22,7 @@ def _addr_to_dict(addr: Endereco) -> dict:
         "cep": addr.cep,
         "latitude": float(addr.latitude) if addr.latitude else None,
         "longitude": float(addr.longitude) if addr.longitude else None,
+        "is_principal": addr.is_principal,
     }
 
 
@@ -42,6 +44,7 @@ async def create_address(
 ):
     addr = Endereco(
         usuario_id=current_user.id,
+        apelido=body.apelido,
         rua=body.rua,
         numero=body.numero,
         bairro=body.bairro,
@@ -50,7 +53,12 @@ async def create_address(
         cep=body.cep,
         latitude=body.latitude,
         longitude=body.longitude,
+        is_principal=body.is_principal or False,
     )
+    if body.is_principal:
+        result = await db.execute(select(Endereco).where(Endereco.usuario_id == current_user.id))
+        for existing in result.scalars().all():
+            existing.is_principal = False
     db.add(addr)
     await db.commit()
     await db.refresh(addr)
@@ -70,6 +78,16 @@ async def update_address(
     addr = result.scalar_one_or_none()
     if not addr:
         return error_response("NOT_FOUND", "Endereço não encontrado", status_code=404)
+
+    if body.is_principal:
+        result = await db.execute(
+            select(Endereco).where(
+                Endereco.usuario_id == current_user.id,
+                Endereco.id != address_id,
+            )
+        )
+        for existing in result.scalars().all():
+            existing.is_principal = False
 
     for field, value in body.model_dump(exclude_none=True).items():
         setattr(addr, field, value)

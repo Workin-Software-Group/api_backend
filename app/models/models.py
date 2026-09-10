@@ -48,6 +48,7 @@ class Endereco(Base):
     __tablename__ = "enderecos"
     id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
     usuario_id = Column(UUID(as_uuid=False), ForeignKey("usuarios.id", ondelete="CASCADE"))
+    apelido = Column(String(100), nullable=True)
     rua = Column(String(255))
     numero = Column(String(20))
     bairro = Column(String(100))
@@ -56,6 +57,7 @@ class Endereco(Base):
     cep = Column(String(20))
     latitude = Column(Numeric)
     longitude = Column(Numeric)
+    is_principal = Column(Boolean, default=False, nullable=False)
     criado_em = Column(DateTime, default=func.now())
 
     usuario = relationship("Usuario", back_populates="enderecos")
