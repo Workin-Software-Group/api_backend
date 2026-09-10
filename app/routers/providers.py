@@ -178,7 +178,7 @@ async def list_providers(
         .where(
             Prestador.is_ativo == True,
             Usuario.is_ativo == True,
-            Prestador.servicos.any(Servico.is_ativo == True),
+
         )
     )
 
