@@ -19,6 +19,8 @@ class Usuario(Base):
     id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
     nome = Column(String(255), nullable=False)
     email = Column(String(255), unique=True, nullable=False)
+    cpf = Column(String(11))
+    onboarding_cliente_concluido = Column(Boolean, nullable=False, default=False, server_default="false")
     telefone = Column(String(20))
     senha_hash = Column(Text, nullable=False)
     tipo_usuario = Column(

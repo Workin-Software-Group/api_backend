@@ -52,6 +52,8 @@ async def create_address(
         longitude=body.longitude,
     )
     db.add(addr)
+    if current_user.cpf and current_user.tipo_usuario in ("CLIENTE", "AMBOS"):
+        current_user.onboarding_cliente_concluido = True
     await db.commit()
     await db.refresh(addr)
     return success_response(_addr_to_dict(addr), status_code=201)
