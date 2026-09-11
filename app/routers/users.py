@@ -17,6 +17,8 @@ def _user_to_dict(user: Usuario) -> dict:
         "nome": user.nome,
         "email": user.email,
         "telefone": user.telefone,
+        "cpf": user.cpf,
+        "onboarding_cliente_concluido": user.onboarding_cliente_concluido,
         "tipo_usuario": user.tipo_usuario,
         "is_verificado": user.is_verificado,
         "is_ativo": user.is_ativo,
@@ -37,6 +39,8 @@ async def update_me(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    if body.cpf is not None:
+        current_user.cpf = body.cpf
     if body.nome is not None:
         current_user.nome = body.nome
     if body.telefone is not None:

@@ -3,6 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from sqlalchemy.orm import selectinload
 from typing import Optional
+from datetime import datetime, timezone
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.models.models import Usuario, Prestador, OrdemServico, Avaliacao
@@ -40,7 +41,9 @@ async def create_review(
     if body.nota < 1 or body.nota > 5:
         return error_response("INVALID_RATING", "Nota deve ser entre 1 e 5", field="nota", status_code=400)
 
-    order_result = await db.execute(select(OrdemServico).where(OrdemServico.id == body.ordem_servico_id))
+    order_result = await db.execute(
+        select(OrdemServico).where(OrdemServico.id == body.ordem_servico_id).with_for_update()
+    )
     order = order_result.scalar_one_or_none()
     if not order:
         return error_response("NOT_FOUND", "Ordem de serviço não encontrada", status_code=404)
@@ -87,40 +90,48 @@ async def create_review(
     )
     db.add(avaliacao)
 
-    # Update provider rating if client is reviewing
+    # Serializa avaliações de ordens diferentes do mesmo prestador.
     if tipo == "CLIENTE_AVALIA_PRESTADOR":
-        pres_order_obj = await db.execute(select(Prestador).where(Prestador.id == order.prestador_id))
+        pres_order_obj = await db.execute(
+            select(Prestador).where(Prestador.id == order.prestador_id).with_for_update()
+        )
         pres_to_update = pres_order_obj.scalar_one_or_none()
         if pres_to_update:
-            total = pres_to_update.total_avaliacoes or 0
-            avg = float(pres_to_update.avaliacao or 0)
-            new_avg = (avg * total + body.nota) / (total + 1)
-            pres_to_update.avaliacao = round(new_avg, 2)
-            pres_to_update.total_avaliacoes = total + 1
+            await db.flush()
+            resumo = await db.execute(
+                select(func.avg(Avaliacao.nota), func.count(Avaliacao.id))
+                .join(OrdemServico, OrdemServico.id == Avaliacao.ordem_servico_id)
+                .where(
+                    OrdemServico.prestador_id == order.prestador_id,
+                    Avaliacao.tipo_avaliacao == "CLIENTE_AVALIA_PRESTADOR",
+                )
+            )
+            media, total = resumo.one()
+            pres_to_update.avaliacao = round(media, 2)
+            pres_to_update.total_avaliacoes = total
 
+    await db.flush()
+    await db.refresh(avaliacao, attribute_names=["avaliador"])
+    resposta = _review_to_dict(avaliacao)
     await db.commit()
-    await db.refresh(avaliacao)
-    return success_response(_review_to_dict(avaliacao), status_code=201)
+    return success_response(resposta, status_code=201)
 
 
 @router.get("/provider/{prestador_id}")
 async def get_provider_reviews(
     prestador_id: str,
-    limit: int = Query(20, le=100),
-    cursor: Optional[str] = Query(None),
+    limit: int = Query(20, ge=1, le=100),
+    cursor: Optional[datetime] = Query(None),
     db: AsyncSession = Depends(get_db),
 ):
-    # Find provider orders
-    orders_result = await db.execute(
-        select(OrdemServico.id).where(OrdemServico.prestador_id == prestador_id)
-    )
-    order_ids = [r for r in orders_result.scalars().all()]
-
+    order_ids = select(OrdemServico.id).where(OrdemServico.prestador_id == prestador_id)
     query = select(Avaliacao).where(
         Avaliacao.ordem_servico_id.in_(order_ids),
         Avaliacao.tipo_avaliacao == "CLIENTE_AVALIA_PRESTADOR",
     )
     if cursor:
+        if cursor.tzinfo is not None:
+            cursor = cursor.astimezone(timezone.utc).replace(tzinfo=None)
         query = query.where(Avaliacao.criado_em < cursor)
     query = (
         query.options(selectinload(Avaliacao.avaliador))
@@ -135,14 +146,25 @@ async def get_provider_reviews(
     next_cursor = page[-1].criado_em.isoformat() if has_more and page else None
 
     dist = {str(i): 0 for i in range(1, 6)}
-    for review in items:
-        dist[str(review.nota)] = dist.get(str(review.nota), 0) + 1
+    contagens = await db.execute(
+        select(Avaliacao.nota, func.count(Avaliacao.id))
+        .where(
+            Avaliacao.ordem_servico_id.in_(order_ids),
+            Avaliacao.tipo_avaliacao == "CLIENTE_AVALIA_PRESTADOR",
+        )
+        .group_by(Avaliacao.nota)
+    )
+    for nota, quantidade in contagens:
+        dist[str(nota)] = quantidade
+    total = sum(dist.values())
+    media = round(sum(int(nota) * quantidade for nota, quantidade in dist.items()) / total, 2) if total else 0
 
     return success_response(
         {
             "reviews": [_review_to_dict(r) for r in page],
             "summary": {
-                "total": len(items),
+                "total": total,
+                "media": media,
                 "distribuicao_notas": dist,
             },
         },
@@ -167,6 +189,9 @@ async def get_order_reviews(
     if not is_owner:
         return error_response("FORBIDDEN", "Acesso negado", status_code=403)
 
-    result = await db.execute(select(Avaliacao).where(Avaliacao.ordem_servico_id == ordem_id))
+    result = await db.execute(
+        select(Avaliacao).where(Avaliacao.ordem_servico_id == ordem_id)
+        .options(selectinload(Avaliacao.avaliador))
+    )
     reviews = result.scalars().all()
     return success_response([_review_to_dict(r) for r in reviews])
