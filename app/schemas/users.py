@@ -1,9 +1,10 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional
 from datetime import datetime
 
 
 class UpdateUserRequest(BaseModel):
+    cpf: Optional[str] = Field(default=None, pattern=r"^[0-9]{11}$")
     nome: Optional[str] = None
     telefone: Optional[str] = None
     foto_perfil: Optional[str] = None
