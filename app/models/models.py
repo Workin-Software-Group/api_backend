@@ -1,8 +1,9 @@
 import uuid
+import enum 
 from datetime import datetime
 from sqlalchemy import (
     Column, String, Boolean, Text, Integer, Numeric, DateTime,
-    ForeignKey, UniqueConstraint, CheckConstraint, Time, JSON, Index, Table,
+    ForeignKey, UniqueConstraint, CheckConstraint, Time, JSON, Index, Table, Enum
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
@@ -444,3 +445,22 @@ class Conversation(Base):
     criado_em = Column(DateTime, default=func.now(), index=True)
 
     __table_args__ = (Index("conversations_session_id_idx", "session_id", "criado_em"),)
+
+class PaymentStatus(str, enum.Enum):
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    CANCELLED = "cancelled"
+    REFUNDED = "refunded"
+
+class Payment(Base):
+    __tablename__ = "payments"
+
+    id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
+    order_id = Column(UUID(as_uuid=False), ForeignKey("ordens_servico.id"), nullable=False, index=True)  # seu pedido interno
+    mp_order_id = Column(String, unique=True, nullable=True, index=True)  # ID retornado pelo MP
+    status = Column(Enum(PaymentStatus), default=PaymentStatus.PENDING, nullable=False)
+    amount = Column(Numeric(10, 2), nullable=False)
+    raw_webhook_payload = Column(String, nullable=True)  # auditoria — guarda o JSON bruto recebido
+    created_at = Column(DateTime, server_default="now()")
+    updated_at = Column(DateTime, server_default="now()", onupdate="now()")

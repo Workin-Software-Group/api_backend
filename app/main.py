@@ -6,7 +6,7 @@ from app.routers import (
     auth, users, addresses, providers, categories, services,
     portfolio, requests, proposals, orders, chats, reviews,
     transactions, wallet, withdrawals, bank_accounts, schedule,
-    disputes, kyc, notifications, admin, ia,
+    disputes, kyc, notifications, admin, ia, payments,
 )
 
 app = FastAPI(
@@ -52,6 +52,7 @@ app.include_router(orders.router, prefix="/api/v1/orders", tags=["Ordens de Serv
 app.include_router(chats.router, prefix="/api/v1", tags=["Chat"])
 app.include_router(reviews.router, prefix="/api/v1/reviews", tags=["Avaliações"])
 app.include_router(transactions.router, prefix="/api/v1/transactions", tags=["Financeiro"])
+app.include_router(payments.router, prefix="/api/v1/payments", tags=["Pagamentos"])
 app.include_router(wallet.router, prefix="/api/v1/wallet", tags=["Carteira"])
 app.include_router(withdrawals.router, prefix="/api/v1/withdrawals", tags=["Saques"])
 app.include_router(bank_accounts.router, prefix="/api/v1/bank-accounts", tags=["Contas Bancárias"])

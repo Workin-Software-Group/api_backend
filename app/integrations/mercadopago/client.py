@@ -1,0 +1,30 @@
+# app/integrations/mercadopago/client.py
+import mercadopago
+from mercadopago.config import RequestOptions
+from app.core.config import settings
+
+class MercadoPagoClient:
+    def __init__(self):
+        self._sdk = mercadopago.SDK(settings.MERCADOPAGO_ACCESS_TOKEN)
+
+    def create_order(self, order_data: dict, idempotency_key: str) -> dict:
+        request_options = RequestOptions()
+        request_options.custom_headers = {
+            "x-idempotency-key": idempotency_key
+        }
+        result = self._sdk.order().create(order_data, request_options)
+
+        print("MP STATUS:", result.get("status"))
+        print("MP RESPONSE:", result.get("response"))
+
+        if result.get("status", 500) >= 400:
+            raise ValueError(f"Erro do Mercado Pago: {result.get('response')}")
+
+        return result["response"]
+
+    def get_payment(self, payment_id: str) -> dict:
+        result = self._sdk.payment().get(payment_id)
+        return result["response"]
+
+
+mp_client = MercadoPagoClient()
