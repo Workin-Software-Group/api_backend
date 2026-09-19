@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -7,6 +9,9 @@ from app.core.security import verify_password, hash_password
 from app.models.models import Usuario, Prestador
 from app.schemas.users import UpdateUserRequest, ChangePasswordRequest, DeleteAccountRequest
 from app.core.responses import success_response, error_response
+from app.core.email import send_password_changed_notice
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -63,6 +68,11 @@ async def change_password(
 
     current_user.senha_hash = hash_password(body.nova_senha)
     await db.commit()
+
+    email_enviado = await send_password_changed_notice(to=current_user.email, nome=current_user.nome)
+    if not email_enviado:
+        logger.error(f"[ChangePassword] Falha ao enviar notificação de troca de senha para {current_user.email}")
+
     return success_response({"message": "Senha alterada com sucesso"})
 
 
@@ -71,7 +81,7 @@ async def get_security_score(current_user: Usuario = Depends(get_current_user)):
     score = 5.0
     checks = {
         "senha_forte": True,
-        "email_verificado": current_user.is_ativo,
+        "email_verificado": current_user.email_verificado,
         "telefone_cadastrado": bool(current_user.telefone),
         "perfil_verificado": current_user.is_verificado,
         "foto_perfil": bool(current_user.foto_perfil),

@@ -21,11 +21,10 @@ class Settings(BaseSettings):
     AWS_REGION: str = "auto"
     STORAGE_DOMAIN: str = "http://localhost:8000"
 
-    # E-mail via Gmail SMTP
-    SMTP_HOST: str = "smtp.gmail.com"
-    SMTP_PORT: int = 587
-    SMTP_USER: str = ""
-    SMTP_PASSWORD: str = ""
+    # E-mail via Resend
+    RESEND_API_KEY: str = ""
+    EMAIL_FROM: str = "noreply@appworkin.com.br"
+    EMAIL_FROM_NAME: str = "Workin"
     APP_URL: str = "http://localhost:3000"
     BACKEND_URL: str = "http://localhost:8000"
 
@@ -38,6 +37,8 @@ class Settings(BaseSettings):
     STRIPE_WEBHOOK_SECRET: str = ""
 
     GOOGLE_CLIENT_ID: str = ""
+
+    SEARCHIA_API_KEY: str = ""
 
     CORS_ORIGINS: List[str] = ["http://localhost:3000"]
 
