@@ -14,14 +14,22 @@ from app.models.models import Usuario, Prestador, Carteira
 from app.schemas.auth import (
     RegisterRequest, LoginRequest, RefreshRequest, LogoutRequest,
     ForgotPasswordRequest, VerifyCodeRequest, ResetPasswordRequest, LoginResponse, UsuarioBasico,
-    GoogleLoginRequest, GoogleRegisterRequest,
+    GoogleLoginRequest, GoogleRegisterRequest, VerifyEmailRequest, ResendVerificationRequest,
 )
 from app.core.responses import success_response, error_response
-from app.core.email import send_reset_password_email
+from app.core.email import send_password_reset, send_verification_email
 from jose import JWTError
-import random
+import hmac
+import secrets
+
+RESET_MAX_ATTEMPTS = 5
+VERIFICATION_MAX_ATTEMPTS = 5
 
 router = APIRouter()
+
+
+def _gen_code() -> str:
+    return str(secrets.randbelow(900000) + 100000)
 
 
 @router.post("/register", status_code=201)
@@ -30,12 +38,16 @@ async def register(body: RegisterRequest, db: AsyncSession = Depends(get_db)):
     if result.scalar_one_or_none():
         return error_response("EMAIL_TAKEN", "E-mail já cadastrado", field="email", status_code=409)
 
+    codigo = _gen_code()
     user = Usuario(
         nome=body.nome,
         email=body.email,
         telefone=body.telefone,
         senha_hash=hash_password(body.senha),
         tipo_usuario=body.tipo_usuario.value,
+        email_verificado=False,
+        verification_code=codigo,
+        verification_code_expires=datetime.utcnow() + timedelta(hours=1),
     )
     db.add(user)
     await db.flush()
@@ -50,27 +62,16 @@ async def register(body: RegisterRequest, db: AsyncSession = Depends(get_db)):
         db.add(prestador)
 
     await db.commit()
-    await db.refresh(user)
 
-    access_token = create_access_token(user.id)
-    refresh_token = create_refresh_token(user.id)
-
-    expire_seconds = settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400
-    await redis_client.setex(f"refresh:{refresh_token}", expire_seconds, user.id)
+    email_enviado = await send_verification_email(to=user.email, nome=user.nome, codigo=codigo)
+    if not email_enviado:
+        logger.error(f"[Register] Falha ao enviar e-mail de verificação para {user.email}")
 
     return success_response(
         {
-            "access_token": access_token,
-            "refresh_token": refresh_token,
-            "usuario": {
-                "id": user.id,
-                "nome": user.nome,
-                "email": user.email,
-                "tipo_usuario": user.tipo_usuario,
-                "cpf": user.cpf,
-                "onboarding_cliente_concluido": user.onboarding_cliente_concluido,
-                "foto_perfil": user.foto_perfil,
-            },
+            "email": user.email,
+            "email_enviado": email_enviado,
+            "message": "Conta criada. Verifique seu e-mail para ativar o acesso.",
         },
         status_code=201,
     )
@@ -86,6 +87,11 @@ async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
 
     if not user.is_ativo:
         return error_response("ACCOUNT_INACTIVE", "Conta inativa", status_code=403)
+
+    if not user.email_verificado:
+        return error_response(
+            "EMAIL_NOT_VERIFIED", "Confirme seu e-mail para continuar", field="email", status_code=403
+        )
 
     user.ultimo_login = datetime.utcnow()
     await db.commit()
@@ -160,13 +166,21 @@ async def forgot_password(body: ForgotPasswordRequest, db: AsyncSession = Depend
     user = result.scalar_one_or_none()
 
     if user:
-        codigo = str(random.randint(100000, 999999))
+        codigo = str(secrets.randbelow(900000) + 100000)
         user.reset_token = codigo
         user.reset_token_expires = datetime.utcnow() + timedelta(hours=1)
         await db.commit()
-        await send_reset_password_email(to=user.email, codigo=codigo)
+        await redis_client.delete(f"reset_attempts:{user.email}")
+        await send_password_reset(to=user.email, codigo=codigo)
 
     return success_response({"message": "Se o e-mail existir, você receberá o código em breve"})
+
+
+async def _check_reset_attempts(email: str):
+    attempts = await redis_client.incr(f"reset_attempts:{email}")
+    if attempts == 1:
+        await redis_client.expire(f"reset_attempts:{email}", 3600)
+    return attempts <= RESET_MAX_ATTEMPTS
 
 
 @router.post("/verify-reset-code")
@@ -174,13 +188,82 @@ async def verify_reset_code(body: VerifyCodeRequest, db: AsyncSession = Depends(
     result = await db.execute(select(Usuario).where(Usuario.email == body.email))
     user = result.scalar_one_or_none()
 
-    if not user or user.reset_token != body.codigo:
+    if not await _check_reset_attempts(body.email):
+        return error_response("TOO_MANY_ATTEMPTS", "Muitas tentativas. Solicite um novo código.", status_code=429)
+
+    if not user or not hmac.compare_digest(user.reset_token or "", body.codigo):
         return error_response("INVALID_CODE", "Código inválido", status_code=400)
 
     if not user.reset_token_expires or datetime.utcnow() > user.reset_token_expires:
         return error_response("EXPIRED_CODE", "Código expirado", status_code=400)
 
     return success_response({"message": "Código válido"})
+
+
+async def _check_verification_attempts(email: str):
+    attempts = await redis_client.incr(f"verify_attempts:{email}")
+    if attempts == 1:
+        await redis_client.expire(f"verify_attempts:{email}", 3600)
+    return attempts <= VERIFICATION_MAX_ATTEMPTS
+
+
+@router.post("/verify-email", status_code=200)
+async def verify_email(body: VerifyEmailRequest, db: AsyncSession = Depends(get_db)):
+    result = await db.execute(select(Usuario).where(Usuario.email == body.email))
+    user = result.scalar_one_or_none()
+
+    if not await _check_verification_attempts(body.email):
+        return error_response("TOO_MANY_ATTEMPTS", "Muitas tentativas. Solicite um novo código.", status_code=429)
+
+    if not user or not hmac.compare_digest(user.verification_code or "", body.codigo):
+        return error_response("INVALID_CODE", "Código inválido", status_code=400)
+
+    if not user.verification_code_expires or datetime.utcnow() > user.verification_code_expires:
+        return error_response("EXPIRED_CODE", "Código expirado", status_code=400)
+
+    user.email_verificado = True
+    user.verification_code = None
+    user.verification_code_expires = None
+    user.ultimo_login = datetime.utcnow()
+    await db.commit()
+    await redis_client.delete(f"verify_attempts:{user.email}")
+
+    access_token = create_access_token(user.id)
+    refresh_token = create_refresh_token(user.id)
+    expire_seconds = settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400
+    await redis_client.setex(f"refresh:{refresh_token}", expire_seconds, user.id)
+
+    return success_response(
+        {
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "usuario": {
+                "id": user.id,
+                "nome": user.nome,
+                "email": user.email,
+                "tipo_usuario": user.tipo_usuario,
+                "cpf": user.cpf,
+                "onboarding_cliente_concluido": user.onboarding_cliente_concluido,
+                "foto_perfil": user.foto_perfil,
+            },
+        }
+    )
+
+
+@router.post("/resend-verification")
+async def resend_verification(body: ResendVerificationRequest, db: AsyncSession = Depends(get_db)):
+    result = await db.execute(select(Usuario).where(Usuario.email == body.email))
+    user = result.scalar_one_or_none()
+
+    if user and not user.email_verificado:
+        codigo = _gen_code()
+        user.verification_code = codigo
+        user.verification_code_expires = datetime.utcnow() + timedelta(hours=1)
+        await db.commit()
+        await redis_client.delete(f"verify_attempts:{user.email}")
+        await send_verification_email(to=user.email, nome=user.nome, codigo=codigo)
+
+    return success_response({"message": "Se o e-mail existir e não estiver verificado, você receberá um novo código"})
 
 
 @router.post("/google")
@@ -279,6 +362,7 @@ async def google_register(body: GoogleRegisterRequest, db: AsyncSession = Depend
         tipo_usuario=body.tipo_usuario.value,
         foto_perfil=foto,
         is_verificado=True,
+        email_verificado=True,
         telefone=body.telefone,
     )
     db.add(user)
@@ -323,7 +407,10 @@ async def reset_password(body: ResetPasswordRequest, db: AsyncSession = Depends(
     result = await db.execute(select(Usuario).where(Usuario.email == body.email))
     user = result.scalar_one_or_none()
 
-    if not user or user.reset_token != body.codigo:
+    if not await _check_reset_attempts(body.email):
+        return error_response("TOO_MANY_ATTEMPTS", "Muitas tentativas. Solicite um novo código.", status_code=429)
+
+    if not user or not hmac.compare_digest(user.reset_token or "", body.codigo):
         return error_response("INVALID_CODE", "Código inválido", status_code=400)
 
     if not user.reset_token_expires or datetime.utcnow() > user.reset_token_expires:
@@ -333,5 +420,6 @@ async def reset_password(body: ResetPasswordRequest, db: AsyncSession = Depends(
     user.reset_token = None
     user.reset_token_expires = None
     await db.commit()
+    await redis_client.delete(f"reset_attempts:{user.email}")
 
     return success_response({"message": "Senha redefinida com sucesso"})

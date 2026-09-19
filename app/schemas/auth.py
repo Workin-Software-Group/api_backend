@@ -39,6 +39,15 @@ class VerifyCodeRequest(BaseModel):
     codigo: str
 
 
+class VerifyEmailRequest(BaseModel):
+    email: EmailStr
+    codigo: str
+
+
+class ResendVerificationRequest(BaseModel):
+    email: EmailStr
+
+
 class ResetPasswordRequest(BaseModel):
     email: EmailStr
     codigo: str

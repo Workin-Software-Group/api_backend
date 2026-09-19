@@ -31,7 +31,12 @@ async def create_withdrawal(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    # KYC verification temporarily disabled
+    if not current_user.is_verificado:
+        return error_response(
+            "KYC_REQUIRED",
+            "É necessário concluir a verificação de identidade (KYC) para sacar",
+            status_code=403,
+        )
 
     if body.valor < settings.MIN_WITHDRAWAL_AMOUNT:
         return error_response(

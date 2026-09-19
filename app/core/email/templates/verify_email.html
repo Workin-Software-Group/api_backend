@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block content %}
+<h2 style="font-size:20px;font-weight:800;margin:0 0 8px 0;">Bem-vindo(a) à Workin, {{ nome }}!</h2>
+<p style="color:#666;font-size:14px;margin:0 0 28px 0;line-height:1.6;">
+  Falta só um passo para ativar sua conta.<br>
+  Use o código abaixo no aplicativo para confirmar seu e-mail.<br>
+  O código expira em <strong>1 hora</strong>.
+</p>
+
+<div style="text-align:center;margin:0 0 28px 0;">
+  <div style="display:inline-block;background:#f4f3ff;border:2px solid #6c63ff;
+              border-radius:16px;padding:20px 40px;">
+    <p style="margin:0 0 4px 0;font-size:12px;color:#888;letter-spacing:1px;text-transform:uppercase;">
+      Seu código de verificação
+    </p>
+    <p style="margin:0;font-size:38px;font-weight:800;letter-spacing:8px;color:#1C0B2E;">
+      {{ digits }}
+    </p>
+  </div>
+</div>
+
+<p style="color:#888;font-size:13px;margin:0 0 8px 0;">
+  ⚠️ Se você não criou uma conta na Workin, ignore este e-mail.
+</p>
+{% endblock %}

@@ -62,7 +62,12 @@ async def create_proposal(
     if current_user.tipo_usuario not in ("PRESTADOR", "AMBOS"):
         return error_response("FORBIDDEN", "Apenas prestadores podem enviar propostas", status_code=403)
 
-    # KYC verification temporarily disabled
+    if not current_user.is_verificado:
+        return error_response(
+            "KYC_REQUIRED",
+            "É necessário concluir a verificação de identidade (KYC) para enviar propostas",
+            status_code=403,
+        )
 
     pres_result = await db.execute(select(Prestador).where(Prestador.usuario_id == current_user.id))
     prestador = pres_result.scalar_one_or_none()
@@ -215,6 +220,17 @@ async def get_proposal_history(
     proposta = result.scalar_one_or_none()
     if not proposta:
         return error_response("NOT_FOUND", "Proposta não encontrada", status_code=404)
+
+    sol_result = await db.execute(select(Solicitacao).where(Solicitacao.id == proposta.solicitacao_id))
+    sol = sol_result.scalar_one_or_none()
+
+    pres_result = await db.execute(select(Prestador).where(Prestador.usuario_id == current_user.id))
+    prestador = pres_result.scalar_one_or_none()
+
+    is_client = sol and sol.cliente_id == current_user.id
+    is_provider = prestador and proposta.prestador_id == prestador.id
+    if not is_client and not is_provider:
+        return error_response("FORBIDDEN", "Acesso negado", status_code=403)
 
     # Get full chain
     history = []

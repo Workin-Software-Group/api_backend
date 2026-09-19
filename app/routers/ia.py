@@ -1,3 +1,5 @@
+import hmac
+
 from fastapi import APIRouter, Depends, Header
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,8 +15,12 @@ router = APIRouter()
 
 
 def _check_searchia_key(x_searchia_key: str | None):
-    expected = getattr(settings, "SEARCHIA_API_KEY", None)
-    if expected and x_searchia_key != expected:
+    expected = settings.SEARCHIA_API_KEY
+    if not expected:
+        return error_response(
+            "MISCONFIGURED", "SEARCHIA_API_KEY não configurada", status_code=503
+        )
+    if not x_searchia_key or not hmac.compare_digest(x_searchia_key, expected):
         return error_response("FORBIDDEN", "Chave do searchIA invalida", status_code=403)
     return None
 

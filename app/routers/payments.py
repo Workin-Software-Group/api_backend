@@ -1,6 +1,10 @@
-from fastapi import APIRouter, Depends, Request, BackgroundTasks, HTTPException
+from decimal import Decimal
+from fastapi import APIRouter, Depends, Request, BackgroundTasks
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.dependencies import get_db, get_current_user
+from app.core.responses import error_response
+from app.models.models import OrdemServico, Usuario
 from app.schemas.payment import CreateOrderRequest, CreateOrderResponse
 from app.services.payment import PaymentService
 from app.integrations.mercadopago.signature import validate_webhook_signature
@@ -12,19 +16,32 @@ router = APIRouter()
 async def create_order(
     data: CreateOrderRequest,
     db: AsyncSession = Depends(get_db),
-    current_user=Depends(get_current_user),
+    current_user: Usuario = Depends(get_current_user),
 ):
+    result = await db.execute(select(OrdemServico).where(OrdemServico.id == data.ordem_servico_id))
+    order = result.scalar_one_or_none()
+    if not order:
+        return error_response("NOT_FOUND", "Ordem de serviço não encontrada", status_code=404)
+    if order.cliente_id != current_user.id:
+        return error_response("FORBIDDEN", "Acesso negado", status_code=403)
+    if order.valor_final is None or Decimal(str(data.amount)) != Decimal(str(order.valor_final)):
+        return error_response(
+            "AMOUNT_MISMATCH",
+            "O valor informado não confere com o valor da ordem de serviço",
+            status_code=400,
+        )
+
     service = PaymentService(db)
     try:
         payment = await service.create_order(data)
     except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        return error_response("PAYMENT_ERROR", str(e), status_code=400)
 
     return CreateOrderResponse(
-    payment_id=str(payment.id),
-    mp_order_id=payment.mp_order_id,
-    status=payment.status.value,
-)
+        payment_id=str(payment.id),
+        mp_order_id=payment.mp_order_id,
+        status=payment.status.value,
+    )
 
 @router.post("/webhook")
 async def webhook(

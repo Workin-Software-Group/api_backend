@@ -229,8 +229,16 @@ async def get_request(
     if not sol:
         return error_response("NOT_FOUND", "Solicitação não encontrada", status_code=404)
 
-    if sol.cliente_id != current_user.id and current_user.tipo_usuario not in ("PRESTADOR", "AMBOS"):
-        return error_response("FORBIDDEN", "Acesso negado", status_code=403)
+    if sol.cliente_id != current_user.id:
+        if current_user.tipo_usuario not in ("PRESTADOR", "AMBOS"):
+            return error_response("FORBIDDEN", "Acesso negado", status_code=403)
+
+        pres_result = await db.execute(select(Prestador).where(Prestador.usuario_id == current_user.id))
+        prestador = pres_result.scalar_one_or_none()
+        has_proposal = bool(prestador) and any(p.prestador_id == prestador.id for p in sol.propostas)
+
+        if sol.status not in ("ABERTA", "EM_NEGOCIACAO") and not has_proposal:
+            return error_response("FORBIDDEN", "Acesso negado", status_code=403)
 
     return success_response(_request_to_dict(sol, current_user))
 
