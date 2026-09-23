@@ -39,6 +39,8 @@ class Settings(BaseSettings):
     GOOGLE_CLIENT_ID: str = ""
 
     SEARCHIA_API_KEY: str = ""
+    SEARCHIA_BASE_URL: str = "http://localhost:8001"
+    SEARCHIA_TIMEOUT_SECONDS: float = 60.0
 
     CORS_ORIGINS: List[str] = ["http://localhost:3000"]
 
