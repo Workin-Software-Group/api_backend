@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, UploadFile, File
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from typing import Optional
@@ -8,16 +8,18 @@ from app.core.config import settings
 from app.models.models import Usuario, Prestador, PortfolioMidia
 from app.schemas.portfolio import PortfolioCreate
 from app.core.responses import success_response, error_response
-import uuid
+from app.services import storage
 
 router = APIRouter()
 
 
 def _midia_to_dict(m: PortfolioMidia) -> dict:
+    legacy = storage.is_legacy_mock_url(m.url)
     return {
         "id": m.id,
         "tipo": m.tipo,
-        "url": m.url,
+        "url": None if legacy else storage.get_public_url(m.url),
+        "reenvio_necessario": legacy,
         "descricao": m.descricao,
         "criado_em": m.criado_em.isoformat() if m.criado_em else None,
     }
@@ -91,14 +93,19 @@ async def delete_portfolio(
     if not midia:
         return error_response("NOT_FOUND", "Mídia não encontrada", status_code=404)
 
+    await storage.delete_file("portfolio", midia.url)
     await db.delete(midia)
     await db.commit()
     return success_response({"message": "Mídia removida com sucesso"})
 
 
 @router.post("/upload")
-async def upload_file(current_user: Usuario = Depends(get_current_user)):
-    # Mock upload - in production would upload to S3 and return real URL
-    file_id = str(uuid.uuid4())
-    mock_url = f"{settings.STORAGE_DOMAIN}/uploads/{current_user.id}/{file_id}"
-    return success_response({"url": mock_url, "file_id": file_id})
+async def upload_file(
+    file: UploadFile = File(...),
+    current_user: Usuario = Depends(get_current_user),
+):
+    if current_user.tipo_usuario not in ("PRESTADOR", "AMBOS"):
+        return error_response("FORBIDDEN", "Apenas prestadores podem enviar mídias de portfólio", status_code=403)
+
+    path = await storage.upload_file("portfolio", current_user.id, file)
+    return success_response({"path": path, "url": storage.get_public_url(path)})

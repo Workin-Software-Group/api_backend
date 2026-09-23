@@ -6,10 +6,11 @@ from datetime import datetime, timezone, timedelta
 from app.core.database import get_db
 from app.core.dependencies import get_current_admin
 from app.models.models import (
-    Usuario, OrdemServico, Transacao, Verificacao, Saque, Disputa
+    Usuario, OrdemServico, Transacao, Verificacao, Saque, Disputa, LogAtividade
 )
 from app.schemas.admin import ActivateUserRequest
 from app.core.responses import success_response, error_response
+from app.services import storage
 
 router = APIRouter()
 
@@ -175,18 +176,34 @@ async def list_pending_kyc(
     page = items[:limit]
     next_cursor = page[-1].criado_em.isoformat() if has_more and page else None
 
-    def _kyc_dict(v: Verificacao) -> dict:
+    async def _kyc_dict(v: Verificacao) -> dict:
+        documento_url = None if storage.is_legacy_mock_url(v.documento_url) else (
+            await storage.create_signed_url(v.documento_url) if v.documento_url else None
+        )
+        selfie_url = None if storage.is_legacy_mock_url(v.selfie_url) else (
+            await storage.create_signed_url(v.selfie_url) if v.selfie_url else None
+        )
         return {
             "id": v.id,
             "usuario_id": v.usuario_id,
             "status": v.status,
-            "documento_url": v.documento_url,
-            "selfie_url": v.selfie_url,
+            "documento_url": documento_url,
+            "selfie_url": selfie_url,
+            "reenvio_necessario": storage.is_legacy_mock_url(v.documento_url) or storage.is_legacy_mock_url(v.selfie_url),
             "criado_em": v.criado_em.isoformat() if v.criado_em else None,
         }
 
+    if page:
+        db.add(LogAtividade(
+            usuario_id=admin.id,
+            entidade="verificacao",
+            acao="KYC_LISTA_VISUALIZADA",
+            dados={"ids": [v.id for v in page]},
+        ))
+        await db.commit()
+
     return success_response(
-        [_kyc_dict(v) for v in page],
+        [await _kyc_dict(v) for v in page],
         meta={"has_more": has_more, "next_cursor": next_cursor},
     )
 

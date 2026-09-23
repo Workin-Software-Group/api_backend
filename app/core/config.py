@@ -21,6 +21,10 @@ class Settings(BaseSettings):
     AWS_REGION: str = "auto"
     STORAGE_DOMAIN: str = "http://localhost:8000"
 
+    # Supabase Storage (uploads de portfólio e KYC)
+    SUPABASE_URL: str = ""
+    SUPABASE_SERVICE_ROLE_KEY: str = ""
+
     # E-mail via Resend
     RESEND_API_KEY: str = ""
     EMAIL_FROM: str = "noreply@appworkin.com.br"
