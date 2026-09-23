@@ -23,6 +23,21 @@ from app.core.config import settings
 router = APIRouter()
 
 
+def _order_query(order_id: str):
+    return (
+        select(OrdemServico)
+        .where(OrdemServico.id == order_id)
+        .options(
+            selectinload(OrdemServico.cliente),
+            selectinload(OrdemServico.prestador).selectinload(Prestador.usuario),
+            selectinload(OrdemServico.chat),
+            selectinload(OrdemServico.proposta)
+            .selectinload(Proposta.solicitacao)
+            .selectinload(Solicitacao.endereco),
+        )
+    )
+
+
 def _order_to_dict(o: OrdemServico) -> dict:
     solicitacao = o.proposta.solicitacao if o.proposta else None
     endereco = solicitacao.endereco if solicitacao else None
@@ -133,18 +148,7 @@ async def get_order(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(
-        select(OrdemServico)
-        .where(OrdemServico.id == order_id)
-        .options(
-            selectinload(OrdemServico.cliente),
-            selectinload(OrdemServico.prestador).selectinload(Prestador.usuario),
-            selectinload(OrdemServico.chat),
-            selectinload(OrdemServico.proposta)
-            .selectinload(Proposta.solicitacao)
-            .selectinload(Solicitacao.endereco),
-        )
-    )
+    result = await db.execute(_order_query(order_id))
     order = result.scalar_one_or_none()
     if not order:
         return error_response("NOT_FOUND", "Ordem de serviço não encontrada", status_code=404)
@@ -165,7 +169,7 @@ async def schedule_order(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(select(OrdemServico).where(OrdemServico.id == order_id))
+    result = await db.execute(_order_query(order_id))
     order = result.scalar_one_or_none()
     if not order:
         return error_response("NOT_FOUND", "Ordem de serviço não encontrada", status_code=404)
@@ -175,7 +179,7 @@ async def schedule_order(
     if not prestador or order.prestador_id != prestador.id:
         return error_response("FORBIDDEN", "Apenas o prestador pode agendar", status_code=403)
 
-    if order.status != "AGUARDANDO_PAGAMENTO":
+    if order.status != "PAGAMENTO_CONFIRMADO":
         return error_response("INVALID_STATUS", "Ordem não pode ser agendada neste status", status_code=400)
 
     order.data_agendada = body.data_agendada
@@ -190,7 +194,7 @@ async def start_order(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(select(OrdemServico).where(OrdemServico.id == order_id))
+    result = await db.execute(_order_query(order_id))
     order = result.scalar_one_or_none()
     if not order:
         return error_response("NOT_FOUND", "Ordem de serviço não encontrada", status_code=404)
@@ -215,7 +219,7 @@ async def complete_order(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(select(OrdemServico).where(OrdemServico.id == order_id))
+    result = await db.execute(_order_query(order_id))
     order = result.scalar_one_or_none()
     if not order:
         return error_response("NOT_FOUND", "Ordem de serviço não encontrada", status_code=404)
@@ -240,7 +244,7 @@ async def approve_order(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(select(OrdemServico).where(OrdemServico.id == order_id))
+    result = await db.execute(_order_query(order_id))
     order = result.scalar_one_or_none()
     if not order:
         return error_response("NOT_FOUND", "Ordem de serviço não encontrada", status_code=404)
@@ -289,7 +293,7 @@ async def cancel_order(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(select(OrdemServico).where(OrdemServico.id == order_id))
+    result = await db.execute(_order_query(order_id))
     order = result.scalar_one_or_none()
     if not order:
         return error_response("NOT_FOUND", "Ordem de serviço não encontrada", status_code=404)
@@ -303,7 +307,7 @@ async def cancel_order(
     if not is_client and not is_provider:
         return error_response("FORBIDDEN", "Acesso negado", status_code=403)
 
-    if order.status not in ("AGUARDANDO_PAGAMENTO", "AGENDADO"):
+    if order.status not in ("AGUARDANDO_PAGAMENTO", "PAGAMENTO_CONFIRMADO", "AGENDADO"):
         return error_response("INVALID_STATUS", "Ordem não pode ser cancelada neste status", status_code=400)
 
     order.status = "CANCELADO"

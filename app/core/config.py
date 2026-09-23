@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     
     STRIPE_SECRET_KEY: str = ""
     STRIPE_WEBHOOK_SECRET: str = ""
+    PAYMENT_SIMULATION_ENABLED: bool = False
 
     GOOGLE_CLIENT_ID: str = ""
 

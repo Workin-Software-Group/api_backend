@@ -257,7 +257,13 @@ async def accept_proposal(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(select(Proposta).where(Proposta.id == proposal_id))
+    result = await db.execute(
+        select(Proposta)
+        .where(Proposta.id == proposal_id)
+        .options(
+            selectinload(Proposta.prestador).selectinload(Prestador.usuario),
+        )
+    )
     proposta = result.scalar_one_or_none()
     if not proposta:
         return error_response("NOT_FOUND", "Proposta não encontrada", status_code=404)
@@ -314,12 +320,17 @@ async def accept_proposal(
         valor_final=proposta.valor,
     )
     db.add(ordem)
+
+    # Os relacionamentos precisam ser serializados enquanto os dados carregados
+    # ainda estao disponiveis na sessao assincrona. Isso evita um lazy load ao
+    # montar a resposta depois do commit (MissingGreenlet).
+    proposta_data = _proposta_to_dict(proposta)
     await db.commit()
     await db.refresh(ordem)
 
     return success_response(
         {
-            "proposta": _proposta_to_dict(proposta),
+            "proposta": proposta_data,
             "ordem_servico": {
                 "id": ordem.id,
                 "codigo_os": ordem.codigo_os,
