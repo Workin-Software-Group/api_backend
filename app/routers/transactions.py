@@ -1,3 +1,5 @@
+import uuid
+
 import stripe
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,6 +11,7 @@ from app.core.config import settings
 from app.models.models import Usuario, Prestador, OrdemServico, Transacao, Carteira, MovimentoCarteira
 from app.schemas.transactions import PaymentRequest
 from app.core.responses import success_response, error_response
+from app.services.order_lifecycle import confirm_order_payment
 
 router = APIRouter()
 stripe.api_key = settings.STRIPE_SECRET_KEY
@@ -26,6 +29,26 @@ def _tx_to_dict(t: Transacao) -> dict:
         "status": t.status,
         "criado_em": t.criado_em.isoformat() if t.criado_em else None,
     }
+
+
+async def _hold_provider_funds(
+    db: AsyncSession,
+    order: OrdemServico,
+    amount: float,
+) -> None:
+    provider_result = await db.execute(
+        select(Prestador).where(Prestador.id == order.prestador_id)
+    )
+    provider = provider_result.scalar_one_or_none()
+    if provider is None:
+        return
+
+    wallet_result = await db.execute(
+        select(Carteira).where(Carteira.usuario_id == provider.usuario_id)
+    )
+    wallet = wallet_result.scalar_one_or_none()
+    if wallet:
+        wallet.saldo_bloqueado = float(wallet.saldo_bloqueado or 0) + amount
 
 
 @router.post("/pay")
@@ -50,45 +73,48 @@ async def pay_order(
     valor_plataforma = valor * settings.PLATFORM_FEE_PERCENT / 100
     valor_prestador = valor - valor_plataforma
 
-    try:
-        intent = stripe.PaymentIntent.create(
-            amount=valor_centavos,
-            currency="brl",
-            automatic_payment_methods={"enabled": True},
-            metadata={
-                "ordem_servico_id": str(order.id),
-                "user_id": str(current_user.id),
-            },
-        )
-    except stripe.StripeError as e:
-        return error_response("PAYMENT_ERROR", str(e), status_code=400)
+    if settings.PAYMENT_SIMULATION_ENABLED:
+        gateway_transaction_id = f"sim-{uuid.uuid4()}"
+        client_secret = None
+        transaction_status = "RETIDO"
+    else:
+        try:
+            intent = stripe.PaymentIntent.create(
+                amount=valor_centavos,
+                currency="brl",
+                automatic_payment_methods={"enabled": True},
+                metadata={
+                    "ordem_servico_id": str(order.id),
+                    "user_id": str(current_user.id),
+                },
+            )
+        except stripe.StripeError as e:
+            return error_response("PAYMENT_ERROR", str(e), status_code=400)
+        gateway_transaction_id = intent.id
+        client_secret = intent.client_secret
+        transaction_status = "PENDENTE"
 
     transacao = Transacao(
         ordem_servico_id=order.id,
         tipo="PAGAMENTO",
-        gateway="STRIPE",
-        gateway_transaction_id=intent.id,
+        gateway=body.gateway.value if settings.PAYMENT_SIMULATION_ENABLED else "STRIPE",
+        gateway_transaction_id=gateway_transaction_id,
         valor_total=valor,
         valor_plataforma=valor_plataforma,
         valor_prestador=valor_prestador,
-        status="RETIDO",
+        status=transaction_status,
     )
     db.add(transacao)
 
-    # Bloqueia valor na carteira do prestador
-    pres_result = await db.execute(select(Prestador).where(Prestador.id == order.prestador_id))
-    prestador = pres_result.scalar_one_or_none()
-    if prestador:
-        wallet_result = await db.execute(select(Carteira).where(Carteira.usuario_id == prestador.usuario_id))
-        wallet = wallet_result.scalar_one_or_none()
-        if wallet:
-            wallet.saldo_bloqueado = float(wallet.saldo_bloqueado or 0) + valor_prestador
+    if settings.PAYMENT_SIMULATION_ENABLED:
+        await _hold_provider_funds(db, order, valor_prestador)
+        await confirm_order_payment(db, order)
 
     await db.commit()
     await db.refresh(transacao)
 
     data = _tx_to_dict(transacao)
-    data["client_secret"] = intent.client_secret
+    data["client_secret"] = client_secret
     return success_response(data, status_code=201)
 
 
@@ -164,7 +190,7 @@ async def payment_webhook(request: Request, db: AsyncSession = Depends(get_db)):
         return error_response("INVALID_PAYLOAD", "Payload inválido", status_code=400)
 
     status_map = {
-        "payment_intent.succeeded": "LIBERADO",
+        "payment_intent.succeeded": "RETIDO",
         "payment_intent.payment_failed": "FALHOU",
         "charge.refunded": "REEMBOLSADO",
     }
@@ -177,7 +203,21 @@ async def payment_webhook(request: Request, db: AsyncSession = Depends(get_db)):
         )
         tx = result.scalar_one_or_none()
         if tx:
+            was_held = tx.status == "RETIDO"
             tx.status = new_status
+            if event["type"] == "payment_intent.succeeded":
+                order_result = await db.execute(
+                    select(OrdemServico).where(OrdemServico.id == tx.ordem_servico_id)
+                )
+                order = order_result.scalar_one_or_none()
+                if order:
+                    if not was_held:
+                        await _hold_provider_funds(
+                            db,
+                            order,
+                            float(tx.valor_prestador or 0),
+                        )
+                    await confirm_order_payment(db, order)
             await db.commit()
 
     return success_response({"received": True})
