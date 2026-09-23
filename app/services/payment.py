@@ -2,8 +2,9 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.integrations.mercadopago.client import mp_client
-from app.models.models import Payment, PaymentStatus
+from app.models.models import OrdemServico, Payment, PaymentStatus
 from app.schemas.payment import CreateOrderRequest
+from app.services.order_lifecycle import confirm_order_payment
 
 
 class PaymentService:
@@ -65,6 +66,13 @@ class PaymentService:
         if payment.status.value != status:
             payment.status = self._map_status(status)
             payment.raw_webhook_payload = raw_payload
+            if payment.status == PaymentStatus.APPROVED:
+                order_result = await self.db.execute(
+                    select(OrdemServico).where(OrdemServico.id == payment.order_id)
+                )
+                order = order_result.scalar_one_or_none()
+                if order:
+                    await confirm_order_payment(self.db, order)
             await self.db.commit()
 
             # TODO: disparar efeitos de domínio (ex: liberar pedido, notificar usuário)
