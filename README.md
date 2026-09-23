@@ -177,6 +177,10 @@ REDIS_PASSWORD=sua_senha_redis
 
 # JWT — gere com: python -c "import secrets; print(secrets.token_hex(32))"
 JWT_SECRET=coloque-um-secret-forte-aqui
+
+# searchIA — endereco acessivel a partir do processo/container do backend
+SEARCHIA_BASE_URL=http://localhost:8001
+SEARCHIA_TIMEOUT_SECONDS=60
 ```
 
 ### 5.2 Obtendo a URL do Supabase
