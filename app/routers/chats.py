@@ -3,6 +3,7 @@ import json
 from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+from sqlalchemy.orm import selectinload
 from typing import Optional
 from datetime import datetime, timezone
 from app.core.database import get_db, AsyncSessionLocal
@@ -43,12 +44,51 @@ def _msg_to_dict(m: Mensagem) -> dict:
     }
 
 
-def _chat_to_dict(c: Chat) -> dict:
+def _chat_to_dict(c: Chat, current_user: Usuario) -> dict:
+    order = c.ordem_servico
+    other_user = None
+    if order:
+        if order.cliente_id == current_user.id:
+            other_user = order.prestador.usuario if order.prestador else None
+        else:
+            other_user = order.cliente
+
+    messages = sorted(
+        c.mensagens,
+        key=lambda message: message.criado_em or datetime.min,
+    )
+    last_message = messages[-1] if messages else None
+    unread_count = sum(
+        1
+        for message in messages
+        if message.remetente_id != current_user.id and not message.visualizada
+    )
+
     return {
         "id": c.id,
         "ordem_servico_id": c.ordem_servico_id,
+        "codigo_os": order.codigo_os if order else None,
+        "outro_nome": other_user.nome if other_user else "Usuário",
+        "outra_foto": other_user.foto_perfil if other_user else None,
+        "ultima_mensagem": last_message.mensagem if last_message else None,
+        "ultima_mensagem_em": (
+            last_message.criado_em.isoformat()
+            if last_message and last_message.criado_em
+            else None
+        ),
+        "unread_count": unread_count,
         "criado_em": c.criado_em.isoformat() if c.criado_em else None,
     }
+
+
+def _chat_query():
+    return select(Chat).options(
+        selectinload(Chat.mensagens),
+        selectinload(Chat.ordem_servico).selectinload(OrdemServico.cliente),
+        selectinload(Chat.ordem_servico)
+        .selectinload(OrdemServico.prestador)
+        .selectinload(Prestador.usuario),
+    )
 
 
 async def _check_chat_access(chat: Chat, user: Usuario, db: AsyncSession) -> bool:
@@ -79,7 +119,7 @@ async def list_chats(
     else:
         order_query = select(OrdemServico.id).where(OrdemServico.cliente_id == current_user.id)
 
-    query = select(Chat).where(Chat.ordem_servico_id.in_(order_query))
+    query = _chat_query().where(Chat.ordem_servico_id.in_(order_query))
     if cursor:
         query = query.where(Chat.criado_em < cursor)
     query = query.order_by(Chat.criado_em.desc()).limit(limit + 1)
@@ -91,9 +131,26 @@ async def list_chats(
     next_cursor = page[-1].criado_em.isoformat() if has_more and page else None
 
     return success_response(
-        [_chat_to_dict(c) for c in page],
+        [_chat_to_dict(c, current_user) for c in page],
         meta={"has_more": has_more, "next_cursor": next_cursor},
     )
+
+
+@router.get("/chats/{chat_id}")
+async def get_chat(
+    chat_id: str,
+    current_user: Usuario = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    chat_result = await db.execute(_chat_query().where(Chat.id == chat_id))
+    chat = chat_result.scalar_one_or_none()
+    if not chat:
+        return error_response("NOT_FOUND", "Chat não encontrado", status_code=404)
+
+    if not await _check_chat_access(chat, current_user, db):
+        return error_response("FORBIDDEN", "Acesso negado", status_code=403)
+
+    return success_response(_chat_to_dict(chat, current_user))
 
 
 @router.get("/chats/{chat_id}/messages")
@@ -159,7 +216,9 @@ async def send_message(
     db.add(msg)
     await db.commit()
     await db.refresh(msg)
-    return success_response(_msg_to_dict(msg), status_code=201)
+    data = _msg_to_dict(msg)
+    await manager.broadcast(chat_id, data)
+    return success_response(data, status_code=201)
 
 
 @router.patch("/chats/{chat_id}/read")
@@ -203,8 +262,13 @@ class ConnectionManager:
         self.active_connections[chat_id].append(websocket)
 
     def disconnect(self, chat_id: str, websocket: WebSocket):
-        if chat_id in self.active_connections:
+        if (
+            chat_id in self.active_connections
+            and websocket in self.active_connections[chat_id]
+        ):
             self.active_connections[chat_id].remove(websocket)
+            if not self.active_connections[chat_id]:
+                del self.active_connections[chat_id]
 
     async def broadcast(self, chat_id: str, message: dict):
         if chat_id in self.active_connections:
@@ -274,5 +338,5 @@ async def websocket_chat(chat_id: str, websocket: WebSocket, token: str = None):
 
                 await manager.broadcast(chat_id, _msg_to_dict(msg))
 
-    except WebSocketDisconnect:
+    except (WebSocketDisconnect, RuntimeError):
         manager.disconnect(chat_id, websocket)
