@@ -361,7 +361,6 @@ async def google_register(body: GoogleRegisterRequest, db: AsyncSession = Depend
         senha_hash=hash_password(secrets.token_urlsafe(32)),
         tipo_usuario=body.tipo_usuario.value,
         foto_perfil=foto,
-        is_verificado=True,
         email_verificado=True,
         telefone=body.telefone,
     )
