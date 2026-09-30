@@ -64,9 +64,7 @@ app.include_router(notifications.router, prefix="/api/v1/notifications", tags=["
 app.include_router(admin.router, prefix="/api/v1/admin", tags=["Admin"])
 app.include_router(ia.router, prefix="/api/v1/ia", tags=["IA"])
 app.include_router(assistant.router, prefix="/api/v1/assistant", tags=["Assistente IA"])
-=======
 app.include_router(reports.router, prefix="/api/v1/reports", tags=["Denúncias"])
->>>>>>> Stashed changes
 
 
 @app.get("/health", tags=["Health"])
