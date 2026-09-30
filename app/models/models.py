@@ -369,6 +369,17 @@ class BloqueioAgenda(Base):
     prestador = relationship("Prestador", back_populates="bloqueios")
 
 
+class Denuncia(Base):
+    __tablename__ = "denuncias"
+    id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
+    denunciante_id = Column(UUID(as_uuid=False), ForeignKey("usuarios.id"), nullable=False)
+    prestador_id = Column(UUID(as_uuid=False), ForeignKey("prestadores.id"), nullable=False)
+    motivo = Column(String(50), nullable=False)
+    descricao = Column(Text)
+    status = Column(String(20), nullable=False, default="PENDENTE")
+    criado_em = Column(DateTime, default=func.now())
+
+
 class Disputa(Base):
     __tablename__ = "disputas"
     id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
