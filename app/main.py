@@ -63,7 +63,6 @@ app.include_router(kyc.router, prefix="/api/v1/kyc", tags=["KYC"])
 app.include_router(notifications.router, prefix="/api/v1/notifications", tags=["Notificações"])
 app.include_router(admin.router, prefix="/api/v1/admin", tags=["Admin"])
 app.include_router(ia.router, prefix="/api/v1/ia", tags=["IA"])
-<<<<<<< Updated upstream
 app.include_router(assistant.router, prefix="/api/v1/assistant", tags=["Assistente IA"])
 =======
 app.include_router(reports.router, prefix="/api/v1/reports", tags=["Denúncias"])
