@@ -7,6 +7,7 @@ from app.models.models import Usuario, Verificacao, LogAtividade
 from app.schemas.kyc import KYCSubmit, KYCReject
 from app.core.responses import success_response, error_response
 from app.services import storage
+from app.services.notifications import notify
 
 router = APIRouter()
 
@@ -152,6 +153,11 @@ async def approve_kyc(
     if user:
         user.is_verificado = True
 
+    notify(
+        db, verificacao.usuario_id, "KYC_APROVADO", "Identidade verificada",
+        "Sua verificação foi aprovada. Você já pode enviar propostas.",
+        "verificacao", verificacao.id,
+    )
     await _log_kyc_action(db, admin.id, verificacao.id, "KYC_APROVADO")
     await db.commit()
     await db.refresh(verificacao)
@@ -175,6 +181,11 @@ async def reject_kyc(
 
     verificacao.status = "RECUSADO"
     verificacao.motivo_recusa = body.motivo
+    notify(
+        db, verificacao.usuario_id, "KYC_RECUSADO", "Verificação recusada",
+        f"Motivo: {body.motivo}. Envie os documentos novamente.",
+        "verificacao", verificacao.id,
+    )
     await _log_kyc_action(db, admin.id, verificacao.id, "KYC_RECUSADO")
     await db.commit()
     await db.refresh(verificacao)

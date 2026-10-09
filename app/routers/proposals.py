@@ -12,6 +12,7 @@ from app.models.models import (
 )
 from app.schemas.proposals import ProposalCreate, CounterProposalCreate
 from app.core.responses import success_response, error_response
+from app.services.notifications import notify, prestador_usuario_id
 router = APIRouter()
 
 
@@ -103,6 +104,11 @@ async def create_proposal(
     )
     db.add(proposta)
     sol.status = "EM_NEGOCIACAO"
+    notify(
+        db, sol.cliente_id, "PROPOSTA_RECEBIDA", "Nova proposta recebida",
+        f"{current_user.nome} enviou uma proposta para \"{sol.titulo}\".",
+        "solicitacao_cliente", sol.id,
+    )
     await db.commit()
     await db.refresh(proposta)
     return success_response(_proposta_to_dict(proposta), status_code=201)
@@ -152,6 +158,18 @@ async def counter_proposal(
         status="CONTRAPROPOSTA",
     )
     db.add(nova_proposta)
+    if is_client:
+        notify(
+            db, await prestador_usuario_id(db, proposta.prestador_id), "CONTRAPROPOSTA",
+            "Nova contraproposta", f"O cliente enviou uma contraproposta para \"{sol.titulo}\".",
+            "solicitacao_prestador", sol.id,
+        )
+    else:
+        notify(
+            db, sol.cliente_id, "CONTRAPROPOSTA", "Nova contraproposta",
+            f"{current_user.nome} enviou uma contraproposta para \"{sol.titulo}\".",
+            "solicitacao_cliente", sol.id,
+        )
     await db.commit()
     await db.refresh(nova_proposta)
     return success_response(_proposta_to_dict(nova_proposta), status_code=201)
@@ -320,6 +338,20 @@ async def accept_proposal(
         valor_final=proposta.valor,
     )
     db.add(ordem)
+    await db.flush()  # gera ordem.id para a notificação
+
+    if sender_is_provider:
+        notify(
+            db, proposta.prestador.usuario_id if proposta.prestador else None, "PROPOSTA_ACEITA",
+            "Proposta aceita!", f"Sua proposta para \"{sol.titulo}\" foi aceita ({codigo_os}).",
+            "ordem_prestador", ordem.id,
+        )
+    else:
+        notify(
+            db, sol.cliente_id, "PROPOSTA_ACEITA", "Contraproposta aceita!",
+            f"O prestador aceitou sua contraproposta para \"{sol.titulo}\". Conclua o pagamento.",
+            "ordem_cliente", ordem.id,
+        )
 
     # Os relacionamentos precisam ser serializados enquanto os dados carregados
     # ainda estao disponiveis na sessao assincrona. Isso evita um lazy load ao
@@ -371,6 +403,18 @@ async def reject_proposal(
         return error_response("INVALID_STATUS", "Proposta não pode ser recusada", status_code=400)
 
     proposta.status = "RECUSADA"
+    if sender_is_provider:
+        notify(
+            db, await prestador_usuario_id(db, proposta.prestador_id), "PROPOSTA_RECUSADA",
+            "Proposta recusada", f"Sua proposta para \"{sol.titulo}\" foi recusada.",
+            "solicitacao_prestador", sol.id,
+        )
+    else:
+        notify(
+            db, sol.cliente_id, "PROPOSTA_RECUSADA", "Contraproposta recusada",
+            f"O prestador recusou sua contraproposta para \"{sol.titulo}\".",
+            "solicitacao_cliente", sol.id,
+        )
     await db.commit()
     return success_response(_proposta_to_dict(proposta))
 
