@@ -8,6 +8,7 @@ from app.core.dependencies import get_current_user, get_current_admin
 from app.models.models import Usuario, Prestador, OrdemServico, Disputa
 from app.schemas.disputes import DisputeCreate, DisputeResolve
 from app.core.responses import success_response, error_response
+from app.services.notifications import notify, prestador_usuario_id
 
 router = APIRouter()
 
@@ -68,6 +69,13 @@ async def create_dispute(
     )
     db.add(disputa)
     order.status = "EM_DISPUTA"
+    await db.flush()  # gera disputa.id para a notificação
+    destinatario = await prestador_usuario_id(db, order.prestador_id) if is_client else order.cliente_id
+    notify(
+        db, destinatario, "DISPUTA_ABERTA", "Disputa aberta",
+        f"Foi aberta uma disputa na {order.codigo_os}. A equipe Workin vai analisar o caso.",
+        "disputa", disputa.id,
+    )
     await db.commit()
     await db.refresh(disputa)
     return success_response(_disputa_to_dict(disputa), status_code=201)
@@ -167,6 +175,11 @@ async def resolve_dispute(
     order = order_result.scalar_one_or_none()
     if order:
         order.status = "FINALIZADO"
+        for destinatario in (order.cliente_id, await prestador_usuario_id(db, order.prestador_id)):
+            notify(
+                db, destinatario, "DISPUTA_RESOLVIDA", "Disputa resolvida",
+                f"A disputa da {order.codigo_os} foi resolvida.", "disputa", disputa.id,
+            )
 
     await db.commit()
     return success_response(_disputa_to_dict(disputa))

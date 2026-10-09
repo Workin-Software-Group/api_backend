@@ -9,6 +9,7 @@ from app.core.dependencies import get_current_user
 from app.models.models import Usuario, Prestador, OrdemServico, Avaliacao
 from app.schemas.reviews import ReviewCreate
 from app.core.responses import success_response, error_response
+from app.services.notifications import notify
 
 router = APIRouter()
 
@@ -89,6 +90,11 @@ async def create_review(
         comentario=body.comentario,
     )
     db.add(avaliacao)
+    notify(
+        db, avaliado_id, "NOVA_AVALIACAO", "Você recebeu uma avaliação",
+        f"{current_user.nome} deu nota {body.nota} para a {order.codigo_os}.",
+        "ordem_prestador" if is_client else "ordem_cliente", order.id,
+    )
 
     # Serializa avaliações de ordens diferentes do mesmo prestador.
     if tipo == "CLIENTE_AVALIA_PRESTADOR":

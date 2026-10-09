@@ -9,8 +9,9 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.core.responses import error_response, success_response
-from app.models.models import Categoria, Endereco, Prestador, Solicitacao, Usuario
+from app.models.models import Categoria, Endereco, Prestador, Solicitacao, Usuario, prestador_categorias
 from app.schemas.requests import RequestCreate
+from app.services.notifications import notify
 
 router = APIRouter()
 
@@ -124,6 +125,24 @@ async def create_request(
         status="ABERTA",
     )
     db.add(solicitacao)
+    await db.flush()  # gera solicitacao.id para as notificações
+
+    # ponytail: uma linha por prestador da categoria; filtrar por região/limitar se a base crescer
+    prestadores = await db.scalars(
+        select(Prestador.usuario_id)
+        .join(prestador_categorias, prestador_categorias.c.prestador_id == Prestador.id)
+        .where(
+            prestador_categorias.c.categoria_id == body.categoria_id,
+            Prestador.is_ativo == True,
+            Prestador.usuario_id != current_user.id,
+        )
+    )
+    for usuario_id in prestadores.all():
+        notify(
+            db, usuario_id, "NOVA_SOLICITACAO", "Nova solicitação na sua categoria",
+            solicitacao.titulo, "solicitacao_prestador", solicitacao.id,
+        )
+
     await db.commit()
     result = await db.execute(
         select(Solicitacao)
@@ -263,5 +282,13 @@ async def cancel_request(
         return error_response("INVALID_STATUS", "Solicitação não pode ser cancelada", status_code=400)
 
     sol.status = "CANCELADA"
+    prestador_ids = {p.prestador_id for p in sol.propostas if p.status in ("ENVIADA", "CONTRAPROPOSTA")}
+    if prestador_ids:
+        usuarios = await db.scalars(select(Prestador.usuario_id).where(Prestador.id.in_(prestador_ids)))
+        for usuario_id in usuarios.all():
+            notify(
+                db, usuario_id, "SOLICITACAO_CANCELADA", "Solicitação cancelada",
+                f"O cliente cancelou \"{sol.titulo}\".", "solicitacao_prestador", sol.id,
+            )
     await db.commit()
     return success_response(_request_to_dict(sol, current_user))
