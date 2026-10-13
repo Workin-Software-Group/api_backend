@@ -81,6 +81,8 @@ async def create_proposal(
         return error_response("NOT_FOUND", "Solicitação não encontrada", status_code=404)
     if sol.status not in ("ABERTA", "EM_NEGOCIACAO"):
         return error_response("INVALID_STATUS", "Solicitação não aceita propostas", status_code=400)
+    if sol.prestador_id and sol.prestador_id != prestador.id:
+        return error_response("FORBIDDEN", "Solicitação direcionada a outro prestador", status_code=403)
 
     # Check for existing active proposal from this provider
     existing = await db.execute(

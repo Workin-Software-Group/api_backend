@@ -146,6 +146,8 @@ class Solicitacao(Base):
     titulo = Column(String(255))
     descricao = Column(Text)
     endereco_id = Column(UUID(as_uuid=False), ForeignKey("enderecos.id"))
+    # Preenchido quando o cliente pede direto a um prestador: só ele vê.
+    prestador_id = Column(UUID(as_uuid=False), ForeignKey("prestadores.id"), nullable=True)
     urgencia = Column(String(20), CheckConstraint("urgencia IN ('BAIXA','MEDIA','ALTA')"))
     status = Column(
         String(20),
