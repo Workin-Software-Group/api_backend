@@ -22,6 +22,7 @@ class RequestCreate(BaseModel):
     categoria_id: str
     endereco_id: str
     urgencia: Urgencia
+    prestador_id: Optional[str] = None
 
 
 class RequestResponse(BaseModel):
