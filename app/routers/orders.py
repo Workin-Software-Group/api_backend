@@ -282,6 +282,17 @@ async def approve_order(
             )
             db.add(movimento)
 
+    # O escrow foi liberado: o pagamento retido não pode ser liquidado de novo.
+    held_result = await db.execute(
+        select(Transacao).where(
+            Transacao.ordem_servico_id == order.id,
+            Transacao.tipo == "PAGAMENTO",
+            Transacao.status == "RETIDO",
+        )
+    )
+    for tx in held_result.scalars().all():
+        tx.status = "LIBERADO"
+
     await db.commit()
     return success_response(_order_to_dict(order))
 

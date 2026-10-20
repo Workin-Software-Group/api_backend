@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from app.core.database import get_db, AsyncSessionLocal
 from app.core.dependencies import get_current_user
 from app.core.security import decode_token
-from app.models.models import Usuario, Prestador, OrdemServico, Chat, Mensagem
+from app.models.models import Usuario, Prestador, OrdemServico, Chat, Mensagem, LogAtividade
 from app.schemas.chats import SendMessageRequest
 from app.core.responses import success_response, error_response
 from jose import JWTError
@@ -27,11 +27,27 @@ ANTI_FRAUD_PATTERNS = [
 ]
 
 
+ACAO_MENSAGEM_BLOQUEADA = "CHAT_MENSAGEM_BLOQUEADA"
+
+
 def _check_fraud(text: str) -> bool:
     for pattern in ANTI_FRAUD_PATTERNS:
         if pattern.search(text):
             return True
     return False
+
+
+def _log_blocked_message(db: AsyncSession, chat_id: str, remetente_id: str, text: str, canal: str) -> None:
+    """Guarda a tentativa bloqueada para revisão do admin (GET /admin/chats/flagged)."""
+    db.add(
+        LogAtividade(
+            usuario_id=remetente_id,
+            entidade="chat",
+            entidade_id=chat_id,
+            acao=ACAO_MENSAGEM_BLOQUEADA,
+            dados={"mensagem": text[:4000], "canal": canal},
+        )
+    )
 
 
 def _msg_to_dict(m: Mensagem) -> dict:
@@ -202,6 +218,8 @@ async def send_message(
         return error_response("FORBIDDEN", "Acesso negado", status_code=403)
 
     if _check_fraud(body.mensagem):
+        _log_blocked_message(db, chat_id, current_user.id, body.mensagem, "REST")
+        await db.commit()
         return error_response(
             "FRAUD_DETECTED",
             "Mensagem contém informações de contato externo ou dados suspeitos",
@@ -323,6 +341,10 @@ async def websocket_chat(chat_id: str, websocket: WebSocket, token: str = None):
                 continue
 
             if not text or _check_fraud(text):
+                if text:
+                    async with AsyncSessionLocal() as db:
+                        _log_blocked_message(db, chat_id, user_id, text, "WEBSOCKET")
+                        await db.commit()
                 await websocket.send_json({"error": "Mensagem inválida ou contém dados suspeitos"})
                 continue
 
