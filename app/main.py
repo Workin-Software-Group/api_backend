@@ -1,13 +1,13 @@
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.core.config import settings
 from app.routers import (
     auth, users, addresses, providers, categories, services,
     portfolio, requests, proposals, orders, chats, reviews,
     transactions, wallet, withdrawals, bank_accounts, schedule,
-    disputes, kyc, notifications, admin, ia, assistant, payments,
-    disputes, kyc, notifications, admin, ia, payments, reports,
+    disputes, kyc, notifications, admin, ia, assistant, payments, reports,
 )
 
 app = FastAPI(
@@ -23,6 +23,16 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+    # AppError e os HTTPException das dependências de auth saem no envelope {"error": {...}}.
+    if isinstance(exc.detail, dict):
+        error = {k: v for k, v in exc.detail.items() if v is not None}
+    else:
+        error = {"code": "ERROR", "message": str(exc.detail)}
+    return JSONResponse(status_code=exc.status_code, content={"error": error}, headers=exc.headers)
 
 
 @app.exception_handler(Exception)
@@ -63,11 +73,8 @@ app.include_router(kyc.router, prefix="/api/v1/kyc", tags=["KYC"])
 app.include_router(notifications.router, prefix="/api/v1/notifications", tags=["Notificações"])
 app.include_router(admin.router, prefix="/api/v1/admin", tags=["Admin"])
 app.include_router(ia.router, prefix="/api/v1/ia", tags=["IA"])
-<<<<<<< Updated upstream
 app.include_router(assistant.router, prefix="/api/v1/assistant", tags=["Assistente IA"])
-=======
 app.include_router(reports.router, prefix="/api/v1/reports", tags=["Denúncias"])
->>>>>>> Stashed changes
 
 
 @app.get("/health", tags=["Health"])

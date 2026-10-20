@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+from typing import Optional
 from fastapi import Depends, HTTPException
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,6 +30,7 @@ async def get_current_user(
                 detail={"code": "INVALID_TOKEN", "message": "Token inválido"},
             )
         user_id = payload.get("sub")
+        issued_at = payload.get("iat")
     except JWTError:
         raise HTTPException(
             status_code=401,
@@ -39,6 +42,11 @@ async def get_current_user(
         raise HTTPException(
             status_code=401,
             detail={"code": "TOKEN_REVOKED", "message": "Token revogado"},
+        )
+    if await is_session_revoked(user_id, issued_at):
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "TOKEN_REVOKED", "message": "Sessão encerrada pelo administrador"},
         )
 
     result = await db.execute(
@@ -75,3 +83,18 @@ async def is_token_blacklisted(token: str) -> bool:
 
 async def blacklist_token(token: str, expires_in: int = 2592000):
     await redis_client.setex(f"blacklist:{token}", expires_in, "1")
+
+
+async def revoke_user_sessions(user_id: str) -> None:
+    """Invalida todos os tokens (access e refresh) emitidos até agora para o usuário."""
+    now = int(datetime.now(timezone.utc).timestamp())
+    expires_in = settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400
+    await redis_client.setex(f"sessions_revoked_before:{user_id}", expires_in, str(now))
+
+
+async def is_session_revoked(user_id: str, issued_at: Optional[int]) -> bool:
+    revoked_before = await redis_client.get(f"sessions_revoked_before:{user_id}")
+    if revoked_before is None:
+        return False
+    # Tokens antigos não têm "iat": são tratados como emitidos antes da revogação.
+    return issued_at is None or int(issued_at) <= int(revoked_before)

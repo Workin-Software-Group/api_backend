@@ -1,4 +1,5 @@
 """Upload/download de arquivos no Supabase Storage (buckets `portfolio` e `kyc`)."""
+import logging
 import uuid
 from typing import Optional
 
@@ -7,6 +8,8 @@ from fastapi import UploadFile
 
 from app.core.config import settings
 from app.core.responses import AppError
+
+logger = logging.getLogger(__name__)
 
 BUCKET_LIMITS = {
     "kyc": {
@@ -103,10 +106,15 @@ async def upload_file(bucket: str, user_id: str, file: UploadFile) -> str:
     async with httpx.AsyncClient(timeout=30.0) as client:
         try:
             resp = await client.post(url, headers=_headers(mime), content=content)
-        except httpx.HTTPError:
+        except httpx.HTTPError as exc:
+            logger.error("Falha de rede ao enviar para o Supabase Storage (bucket=%s): %r", bucket, exc)
             raise AppError(502, "STORAGE_UNAVAILABLE", "Falha ao enviar arquivo, tente novamente")
 
     if resp.status_code not in (200, 201):
+        logger.error(
+            "Supabase Storage recusou o upload (bucket=%s, status=%s): %s",
+            bucket, resp.status_code, resp.text,
+        )
         raise AppError(502, "STORAGE_UPLOAD_FAILED", "Falha ao salvar arquivo")
 
     return path
@@ -122,10 +130,12 @@ async def create_signed_url(path: str, expires_in: int = 300) -> str:
     async with httpx.AsyncClient(timeout=15.0) as client:
         try:
             resp = await client.post(url, headers=_headers("application/json"), json={"expiresIn": expires_in})
-        except httpx.HTTPError:
+        except httpx.HTTPError as exc:
+            logger.error("Falha de rede ao gerar signed URL (path=%s): %r", path, exc)
             raise AppError(502, "STORAGE_UNAVAILABLE", "Falha ao gerar link de acesso")
 
     if resp.status_code != 200:
+        logger.error("Supabase Storage recusou o signed URL (path=%s, status=%s): %s", path, resp.status_code, resp.text)
         raise AppError(502, "STORAGE_SIGN_FAILED", "Falha ao gerar link de acesso")
 
     signed_path = resp.json().get("signedURL")
@@ -143,5 +153,5 @@ async def delete_file(bucket: str, path: Optional[str]) -> None:
     async with httpx.AsyncClient(timeout=15.0) as client:
         try:
             await client.delete(url, headers=_headers())
-        except httpx.HTTPError:
-            pass
+        except httpx.HTTPError as exc:
+            logger.warning("Falha ao deletar arquivo do Supabase Storage (bucket=%s, path=%s): %r", bucket, path, exc)

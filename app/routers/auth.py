@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 import httpx
 from app.core.database import get_db
 from app.core.security import hash_password, verify_password, create_access_token, create_refresh_token, decode_token
-from app.core.dependencies import blacklist_token, redis_client
+from app.core.dependencies import blacklist_token, is_session_revoked, redis_client
 from app.core.config import settings
 from app.models.models import Usuario, Prestador, Carteira
 from app.schemas.auth import (
@@ -130,7 +130,7 @@ async def refresh(body: RefreshRequest, db: AsyncSession = Depends(get_db)):
         return error_response("INVALID_TOKEN", "Token inválido ou expirado", status_code=401)
 
     stored = await redis_client.get(f"refresh:{body.refresh_token}")
-    if not stored:
+    if not stored or await is_session_revoked(user_id, payload.get("iat")):
         return error_response("TOKEN_REVOKED", "Token revogado ou expirado", status_code=401)
 
     result = await db.execute(select(Usuario).where(Usuario.id == user_id))

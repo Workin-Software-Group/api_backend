@@ -146,6 +146,8 @@ class Solicitacao(Base):
     titulo = Column(String(255))
     descricao = Column(Text)
     endereco_id = Column(UUID(as_uuid=False), ForeignKey("enderecos.id"))
+    # Preenchido quando o cliente pede direto a um prestador: só ele vê.
+    prestador_id = Column(UUID(as_uuid=False), ForeignKey("prestadores.id"), nullable=True)
     urgencia = Column(String(20), CheckConstraint("urgencia IN ('BAIXA','MEDIA','ALTA')"))
     status = Column(
         String(20),
@@ -322,6 +324,7 @@ class ContaBancaria(Base):
     cpf_cnpj = Column(String(20), nullable=False)
     is_principal = Column(Boolean, default=False)
     is_verificada = Column(Boolean, default=False)
+    is_bloqueada = Column(Boolean, nullable=False, default=False, server_default="false")
     criado_em = Column(DateTime, default=func.now())
 
     usuario = relationship("Usuario", back_populates="contas_bancarias")
@@ -377,6 +380,9 @@ class Denuncia(Base):
     motivo = Column(String(50), nullable=False)
     descricao = Column(Text)
     status = Column(String(20), nullable=False, default="PENDENTE")
+    observacao = Column(Text)
+    resolvido_por = Column(UUID(as_uuid=False), ForeignKey("usuarios.id"), nullable=True)
+    resolvido_em = Column(DateTime)
     criado_em = Column(DateTime, default=func.now())
 
 
@@ -391,6 +397,7 @@ class Disputa(Base):
     percentual_cliente = Column(Numeric(5, 2))
     observacao = Column(Text)
     resolvido_por = Column(UUID(as_uuid=False), ForeignKey("usuarios.id"), nullable=True)
+    responsavel_id = Column(UUID(as_uuid=False), ForeignKey("usuarios.id"), nullable=True)
     criado_em = Column(DateTime, default=func.now())
     resolvido_em = Column(DateTime)
 
@@ -424,7 +431,8 @@ class Notificacao(Base):
             "tipo IN ('PROPOSTA_RECEBIDA','PROPOSTA_ACEITA','PROPOSTA_RECUSADA','CONTRAPROPOSTA',"
             "'NOVA_MENSAGEM','OS_AGENDADA','OS_EM_ANDAMENTO','OS_CONCLUIDA','PAGAMENTO_RECEBIDO',"
             "'PAGAMENTO_LIBERADO','NOVA_AVALIACAO','DISPUTA_ABERTA','DISPUTA_RESOLVIDA',"
-            "'KYC_APROVADO','KYC_RECUSADO')"
+            "'KYC_APROVADO','KYC_RECUSADO','NOVA_SOLICITACAO','SOLICITACAO_CANCELADA','OS_CANCELADA',"
+            "'AVISO_ADMIN')"
         ),
         nullable=False,
     )

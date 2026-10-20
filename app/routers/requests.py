@@ -1,7 +1,7 @@
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -9,8 +9,9 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.core.responses import error_response, success_response
-from app.models.models import Categoria, Endereco, Prestador, Solicitacao, Usuario
+from app.models.models import Categoria, Endereco, Prestador, Solicitacao, Usuario, prestador_categorias
 from app.schemas.requests import RequestCreate
+from app.services.notifications import notify
 
 router = APIRouter()
 
@@ -20,6 +21,12 @@ _LOAD_OPTS = (
     selectinload(Solicitacao.cliente),
     selectinload(Solicitacao.propostas),
 )
+
+
+def _visivel_para(usuario: Usuario):
+    """Solicitação aberta a todos, ou direcionada a este prestador."""
+    meu_id = usuario.prestador.id if usuario.prestador else None
+    return or_(Solicitacao.prestador_id.is_(None), Solicitacao.prestador_id == meu_id)
 
 
 def _request_to_dict(s: Solicitacao, current_user: Optional[Usuario] = None) -> dict:
@@ -45,6 +52,7 @@ def _request_to_dict(s: Solicitacao, current_user: Optional[Usuario] = None) -> 
         "status": s.status,
         "categoria_id": s.categoria_id,
         "endereco_id": s.endereco_id,
+        "prestador_id": s.prestador_id,
         "cliente_id": s.cliente_id,
         "criado_em": s.criado_em.isoformat() if s.criado_em else None,
         "cliente": {
@@ -114,16 +122,49 @@ async def create_request(
     if not cat_result.scalar_one_or_none():
         return error_response("NOT_FOUND", "Categoria não encontrada", field="categoria_id", status_code=404)
 
+    alvo = None
+    if body.prestador_id:
+        alvo = await db.scalar(
+            select(Prestador).where(Prestador.id == body.prestador_id, Prestador.is_ativo == True)
+        )
+        if not alvo or alvo.usuario_id == current_user.id:
+            return error_response("NOT_FOUND", "Prestador não encontrado", field="prestador_id", status_code=404)
+
     solicitacao = Solicitacao(
         cliente_id=current_user.id,
         categoria_id=body.categoria_id,
         titulo=body.titulo,
         descricao=body.descricao,
         endereco_id=body.endereco_id,
+        prestador_id=alvo.id if alvo else None,
         urgencia=body.urgencia.value,
         status="ABERTA",
     )
     db.add(solicitacao)
+    await db.flush()  # gera solicitacao.id para as notificações
+
+    if alvo:
+        notify(
+            db, alvo.usuario_id, "NOVA_SOLICITACAO", "Nova solicitação para você",
+            solicitacao.titulo, "solicitacao_prestador", solicitacao.id,
+        )
+    else:
+        # ponytail: uma linha por prestador da categoria; filtrar por região/limitar se a base crescer
+        prestadores = await db.scalars(
+            select(Prestador.usuario_id)
+            .join(prestador_categorias, prestador_categorias.c.prestador_id == Prestador.id)
+            .where(
+                prestador_categorias.c.categoria_id == body.categoria_id,
+                Prestador.is_ativo == True,
+                Prestador.usuario_id != current_user.id,
+            )
+        )
+        for usuario_id in prestadores.all():
+            notify(
+                db, usuario_id, "NOVA_SOLICITACAO", "Nova solicitação na sua categoria",
+                solicitacao.titulo, "solicitacao_prestador", solicitacao.id,
+            )
+
     await db.commit()
     result = await db.execute(
         select(Solicitacao)
@@ -145,7 +186,9 @@ async def list_requests(
     if current_user.tipo_usuario in ("CLIENTE",):
         query = select(Solicitacao).where(Solicitacao.cliente_id == current_user.id)
     elif current_user.tipo_usuario == "PRESTADOR":
-        query = select(Solicitacao).where(Solicitacao.status.in_(["ABERTA", "EM_NEGOCIACAO"]))
+        query = select(Solicitacao).where(
+            Solicitacao.status.in_(["ABERTA", "EM_NEGOCIACAO"]), _visivel_para(current_user)
+        )
     else:
         query = select(Solicitacao).where(Solicitacao.cliente_id == current_user.id)
 
@@ -184,7 +227,7 @@ async def list_available_requests(
     if current_user.tipo_usuario not in ("PRESTADOR", "AMBOS"):
         return error_response("FORBIDDEN", "Apenas prestadores podem ver solicitações disponíveis", status_code=403)
 
-    query = select(Solicitacao).where(Solicitacao.status == "ABERTA")
+    query = select(Solicitacao).where(Solicitacao.status == "ABERTA", _visivel_para(current_user))
     if categoria_id:
         query = query.where(Solicitacao.categoria_id == categoria_id)
     else:
@@ -237,6 +280,8 @@ async def get_request(
         prestador = pres_result.scalar_one_or_none()
         has_proposal = bool(prestador) and any(p.prestador_id == prestador.id for p in sol.propostas)
 
+        if sol.prestador_id and (not prestador or sol.prestador_id != prestador.id):
+            return error_response("FORBIDDEN", "Acesso negado", status_code=403)
         if sol.status not in ("ABERTA", "EM_NEGOCIACAO") and not has_proposal:
             return error_response("FORBIDDEN", "Acesso negado", status_code=403)
 
@@ -263,5 +308,13 @@ async def cancel_request(
         return error_response("INVALID_STATUS", "Solicitação não pode ser cancelada", status_code=400)
 
     sol.status = "CANCELADA"
+    prestador_ids = {p.prestador_id for p in sol.propostas if p.status in ("ENVIADA", "CONTRAPROPOSTA")}
+    if prestador_ids:
+        usuarios = await db.scalars(select(Prestador.usuario_id).where(Prestador.id.in_(prestador_ids)))
+        for usuario_id in usuarios.all():
+            notify(
+                db, usuario_id, "SOLICITACAO_CANCELADA", "Solicitação cancelada",
+                f"O cliente cancelou \"{sol.titulo}\".", "solicitacao_prestador", sol.id,
+            )
     await db.commit()
     return success_response(_request_to_dict(sol, current_user))

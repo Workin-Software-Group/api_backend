@@ -9,9 +9,10 @@ from datetime import datetime, timezone
 from app.core.database import get_db, AsyncSessionLocal
 from app.core.dependencies import get_current_user
 from app.core.security import decode_token
-from app.models.models import Usuario, Prestador, OrdemServico, Chat, Mensagem
+from app.models.models import Usuario, Prestador, OrdemServico, Chat, Mensagem, Notificacao, LogAtividade
 from app.schemas.chats import SendMessageRequest
 from app.core.responses import success_response, error_response
+from app.services.notifications import notify, prestador_usuario_id
 from jose import JWTError
 
 router = APIRouter()
@@ -27,11 +28,27 @@ ANTI_FRAUD_PATTERNS = [
 ]
 
 
+ACAO_MENSAGEM_BLOQUEADA = "CHAT_MENSAGEM_BLOQUEADA"
+
+
 def _check_fraud(text: str) -> bool:
     for pattern in ANTI_FRAUD_PATTERNS:
         if pattern.search(text):
             return True
     return False
+
+
+def _log_blocked_message(db: AsyncSession, chat_id: str, remetente_id: str, text: str, canal: str) -> None:
+    """Guarda a tentativa bloqueada para revisão do admin (GET /admin/chats/flagged)."""
+    db.add(
+        LogAtividade(
+            usuario_id=remetente_id,
+            entidade="chat",
+            entidade_id=chat_id,
+            acao=ACAO_MENSAGEM_BLOQUEADA,
+            dados={"mensagem": text[:4000], "canal": canal},
+        )
+    )
 
 
 def _msg_to_dict(m: Mensagem) -> dict:
@@ -99,6 +116,36 @@ async def _check_chat_access(chat: Chat, user: Usuario, db: AsyncSession) -> boo
     pres_result = await db.execute(select(Prestador).where(Prestador.usuario_id == user.id))
     prestador = pres_result.scalar_one_or_none()
     return order.cliente_id == user.id or (prestador and order.prestador_id == prestador.id)
+
+
+async def _notify_new_message(db: AsyncSession, chat_id: str, remetente_id: str, texto: str):
+    order = await db.scalar(
+        select(OrdemServico).join(Chat, Chat.ordem_servico_id == OrdemServico.id).where(Chat.id == chat_id)
+    )
+    if not order:
+        return
+    prestador_uid = await prestador_usuario_id(db, order.prestador_id)
+    if remetente_id == order.cliente_id:
+        destinatario, entidade = prestador_uid, "chat_prestador"
+    else:
+        destinatario, entidade = order.cliente_id, "chat_cliente"
+
+    # Uma notificação não lida por conversa: evita uma por mensagem.
+    pendente = await db.scalar(
+        select(Notificacao.id).where(
+            Notificacao.usuario_id == destinatario,
+            Notificacao.tipo == "NOVA_MENSAGEM",
+            Notificacao.entidade_id == chat_id,
+            Notificacao.lida == False,
+        ).limit(1)
+    )
+    if pendente:
+        return
+    remetente = await db.scalar(select(Usuario.nome).where(Usuario.id == remetente_id))
+    notify(
+        db, destinatario, "NOVA_MENSAGEM", f"Nova mensagem de {remetente or 'Usuário'}",
+        texto[:120], entidade, chat_id,
+    )
 
 
 @router.get("/chats")
@@ -202,6 +249,8 @@ async def send_message(
         return error_response("FORBIDDEN", "Acesso negado", status_code=403)
 
     if _check_fraud(body.mensagem):
+        _log_blocked_message(db, chat_id, current_user.id, body.mensagem, "REST")
+        await db.commit()
         return error_response(
             "FRAUD_DETECTED",
             "Mensagem contém informações de contato externo ou dados suspeitos",
@@ -214,6 +263,7 @@ async def send_message(
         mensagem=body.mensagem,
     )
     db.add(msg)
+    await _notify_new_message(db, chat_id, current_user.id, body.mensagem)
     await db.commit()
     await db.refresh(msg)
     data = _msg_to_dict(msg)
@@ -245,6 +295,17 @@ async def mark_as_read(
     )
     for msg in msgs_result.scalars().all():
         msg.visualizada = True
+
+    notifs = await db.scalars(
+        select(Notificacao).where(
+            Notificacao.usuario_id == current_user.id,
+            Notificacao.tipo == "NOVA_MENSAGEM",
+            Notificacao.entidade_id == chat_id,
+            Notificacao.lida == False,
+        )
+    )
+    for notif in notifs.all():
+        notif.lida = True
 
     await db.commit()
     return success_response({"message": "Mensagens marcadas como lidas"})
@@ -323,6 +384,10 @@ async def websocket_chat(chat_id: str, websocket: WebSocket, token: str = None):
                 continue
 
             if not text or _check_fraud(text):
+                if text:
+                    async with AsyncSessionLocal() as db:
+                        _log_blocked_message(db, chat_id, user_id, text, "WEBSOCKET")
+                        await db.commit()
                 await websocket.send_json({"error": "Mensagem inválida ou contém dados suspeitos"})
                 continue
 
@@ -333,6 +398,7 @@ async def websocket_chat(chat_id: str, websocket: WebSocket, token: str = None):
                     mensagem=text,
                 )
                 db.add(msg)
+                await _notify_new_message(db, chat_id, user_id, text)
                 await db.commit()
                 await db.refresh(msg)
 
