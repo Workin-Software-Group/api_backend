@@ -10,7 +10,8 @@ from app.models.models import Usuario, Prestador, OrdemServico, Disputa
 from app.schemas.disputes import DisputeCreate, DisputeResolve
 from app.core.responses import success_response, error_response
 from app.services import escrow
-from app.services.admin import log_admin_action, notify
+from app.services.admin import log_admin_action
+from app.services.notifications import notify, prestador_usuario_id
 
 router = APIRouter()
 
@@ -72,6 +73,13 @@ async def create_dispute(
     )
     db.add(disputa)
     order.status = "EM_DISPUTA"
+    await db.flush()  # gera disputa.id para a notificação
+    destinatario = await prestador_usuario_id(db, order.prestador_id) if is_client else order.cliente_id
+    notify(
+        db, destinatario, "DISPUTA_ABERTA", "Disputa aberta",
+        f"Foi aberta uma disputa na {order.codigo_os}. A equipe Workin vai analisar o caso.",
+        "disputa", disputa.id,
+    )
     await db.commit()
     await db.refresh(disputa)
     return success_response(_disputa_to_dict(disputa), status_code=201)
@@ -188,13 +196,11 @@ async def resolve_dispute(
         order.status = "FINALIZADO"
         if not order.data_fim:
             order.data_fim = datetime.utcnow()
-
-        prestador_usuario_id = (
-            await db.execute(select(Prestador.usuario_id).where(Prestador.id == order.prestador_id))
-        ).scalar_one_or_none()
-        for usuario_id in (order.cliente_id, prestador_usuario_id):
-            notify(db, usuario_id, "A disputa foi resolvida", body.observacao, "disputa", disputa.id,
-                   tipo="DISPUTA_RESOLVIDA")
+        for destinatario in (order.cliente_id, await prestador_usuario_id(db, order.prestador_id)):
+            notify(
+                db, destinatario, "DISPUTA_RESOLVIDA", "Disputa resolvida",
+                f"A disputa da {order.codigo_os} foi resolvida.", "disputa", disputa.id,
+            )
 
     log_admin_action(db, admin, "disputa", disputa.id, "ADMIN_DISPUTA_RESOLVIDA", body.observacao,
                      extra={"resolucao": body.resolucao.value, "financeiro": financeiro})

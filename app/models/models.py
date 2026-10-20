@@ -146,6 +146,8 @@ class Solicitacao(Base):
     titulo = Column(String(255))
     descricao = Column(Text)
     endereco_id = Column(UUID(as_uuid=False), ForeignKey("enderecos.id"))
+    # Preenchido quando o cliente pede direto a um prestador: só ele vê.
+    prestador_id = Column(UUID(as_uuid=False), ForeignKey("prestadores.id"), nullable=True)
     urgencia = Column(String(20), CheckConstraint("urgencia IN ('BAIXA','MEDIA','ALTA')"))
     status = Column(
         String(20),
@@ -429,7 +431,8 @@ class Notificacao(Base):
             "tipo IN ('PROPOSTA_RECEBIDA','PROPOSTA_ACEITA','PROPOSTA_RECUSADA','CONTRAPROPOSTA',"
             "'NOVA_MENSAGEM','OS_AGENDADA','OS_EM_ANDAMENTO','OS_CONCLUIDA','PAGAMENTO_RECEBIDO',"
             "'PAGAMENTO_LIBERADO','NOVA_AVALIACAO','DISPUTA_ABERTA','DISPUTA_RESOLVIDA',"
-            "'KYC_APROVADO','KYC_RECUSADO','AVISO_ADMIN')"
+            "'KYC_APROVADO','KYC_RECUSADO','NOVA_SOLICITACAO','SOLICITACAO_CANCELADA','OS_CANCELADA',"
+            "'AVISO_ADMIN')"
         ),
         nullable=False,
     )

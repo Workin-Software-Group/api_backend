@@ -19,8 +19,14 @@ from app.models.models import (
 from app.schemas.orders import ScheduleOrderRequest, CancelOrderRequest
 from app.core.responses import success_response, error_response
 from app.core.config import settings
+from app.services.notifications import notify
 
 router = APIRouter()
+
+
+def _titulo_os(o: OrdemServico) -> str:
+    sol = o.proposta.solicitacao if o.proposta else None
+    return f"{o.codigo_os} · {sol.titulo}" if sol else o.codigo_os
 
 
 def _order_query(order_id: str):
@@ -184,6 +190,11 @@ async def schedule_order(
 
     order.data_agendada = body.data_agendada
     order.status = "AGENDADO"
+    notify(
+        db, order.cliente_id, "OS_AGENDADA", "Serviço agendado",
+        f"{_titulo_os(order)} foi agendado para {body.data_agendada:%d/%m/%Y às %H:%M}.",
+        "ordem_cliente", order.id,
+    )
     await db.commit()
     return success_response(_order_to_dict(order))
 
@@ -209,6 +220,10 @@ async def start_order(
 
     order.status = "EM_ANDAMENTO"
     order.data_inicio = datetime.utcnow()
+    notify(
+        db, order.cliente_id, "OS_EM_ANDAMENTO", "Serviço iniciado",
+        f"O prestador iniciou {_titulo_os(order)}.", "ordem_cliente", order.id,
+    )
     await db.commit()
     return success_response(_order_to_dict(order))
 
@@ -234,6 +249,11 @@ async def complete_order(
 
     order.status = "CONCLUIDO"
     order.data_fim = datetime.utcnow()
+    notify(
+        db, order.cliente_id, "OS_CONCLUIDA", "Serviço concluído",
+        f"{_titulo_os(order)} foi marcado como concluído. Confira e aprove para liberar o pagamento.",
+        "ordem_cliente", order.id,
+    )
     await db.commit()
     return success_response(_order_to_dict(order))
 
@@ -281,6 +301,11 @@ async def approve_order(
                 descricao=f"Liberação OS {order.codigo_os}",
             )
             db.add(movimento)
+        notify(
+            db, prestador.usuario_id, "PAGAMENTO_LIBERADO", "Pagamento liberado",
+            f"O cliente aprovou {_titulo_os(order)}. R$ {valor_prestador:.2f} liberados na sua carteira.",
+            "ordem_prestador", order.id,
+        )
 
     # O escrow foi liberado: o pagamento retido não pode ser liquidado de novo.
     held_result = await db.execute(
@@ -322,5 +347,13 @@ async def cancel_order(
         return error_response("INVALID_STATUS", "Ordem não pode ser cancelada neste status", status_code=400)
 
     order.status = "CANCELADO"
+    if is_client:
+        destinatario, entidade, quem = order.prestador.usuario_id if order.prestador else None, "ordem_prestador", "O cliente"
+    else:
+        destinatario, entidade, quem = order.cliente_id, "ordem_cliente", "O prestador"
+    notify(
+        db, destinatario, "OS_CANCELADA", "Ordem de serviço cancelada",
+        f"{quem} cancelou {_titulo_os(order)}.", entidade, order.id,
+    )
     await db.commit()
     return success_response(_order_to_dict(order))

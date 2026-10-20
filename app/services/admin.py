@@ -6,7 +6,8 @@ from typing import Any, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.responses import AppError
-from app.models.models import LogAtividade, Notificacao, Usuario
+from app.models.models import LogAtividade, Usuario
+from app.services import notifications
 
 
 def iso(value: Optional[datetime]) -> Optional[str]:
@@ -70,18 +71,7 @@ def notify(
     entidade_id: Optional[str] = None,
     tipo: str = "AVISO_ADMIN",
 ) -> None:
-    if not usuario_id:
-        return
-    db.add(
-        Notificacao(
-            usuario_id=usuario_id,
-            titulo=titulo,
-            corpo=corpo,
-            tipo=tipo,
-            entidade=entidade,
-            entidade_id=entidade_id,
-        )
-    )
+    notifications.notify(db, usuario_id, tipo, titulo, corpo, entidade, entidade_id)
 
 
 def parse_cursor(cursor: Optional[str]) -> Optional[datetime]:

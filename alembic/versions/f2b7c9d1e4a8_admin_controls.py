@@ -1,7 +1,7 @@
 """admin controls: bloqueio de conta bancaria, responsavel de disputa, resolucao de denuncia, notificacao AVISO_ADMIN
 
 Revision ID: f2b7c9d1e4a8
-Revises: e8a2c4f6b1d3
+Revises: f1b2c3d4e5a6
 Create Date: 2026-10-19 00:00:00.000000
 
 """
@@ -14,7 +14,7 @@ from sqlalchemy.dialects import postgresql
 
 # revision identifiers, used by Alembic.
 revision: str = 'f2b7c9d1e4a8'
-down_revision: Union[str, None] = 'e8a2c4f6b1d3'
+down_revision: Union[str, None] = 'f1b2c3d4e5a6'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
@@ -23,7 +23,7 @@ _TIPOS_ANTIGOS = (
     "'PROPOSTA_RECEBIDA','PROPOSTA_ACEITA','PROPOSTA_RECUSADA','CONTRAPROPOSTA',"
     "'NOVA_MENSAGEM','OS_AGENDADA','OS_EM_ANDAMENTO','OS_CONCLUIDA','PAGAMENTO_RECEBIDO',"
     "'PAGAMENTO_LIBERADO','NOVA_AVALIACAO','DISPUTA_ABERTA','DISPUTA_RESOLVIDA',"
-    "'KYC_APROVADO','KYC_RECUSADO'"
+    "'KYC_APROVADO','KYC_RECUSADO','NOVA_SOLICITACAO','SOLICITACAO_CANCELADA','OS_CANCELADA'"
 )
 _TIPOS_NOVOS = _TIPOS_ANTIGOS + ",'AVISO_ADMIN'"
 
