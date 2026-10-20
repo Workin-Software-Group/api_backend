@@ -78,6 +78,13 @@ async def create_withdrawal(
     account = account_result.scalar_one_or_none()
     if not account:
         return error_response("NOT_FOUND", "Conta bancária não encontrada", status_code=404)
+    if account.is_bloqueada:
+        return error_response(
+            "BANK_ACCOUNT_BLOCKED",
+            "Esta conta bancária está bloqueada para saques. Fale com o suporte.",
+            field="conta_bancaria_id",
+            status_code=403,
+        )
 
     # Check wallet balance
     wallet_result = await db.execute(select(Carteira).where(Carteira.usuario_id == current_user.id))

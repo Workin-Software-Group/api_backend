@@ -10,6 +10,7 @@ from app.models.models import Usuario, Prestador, OrdemServico, Avaliacao
 from app.schemas.reviews import ReviewCreate
 from app.core.responses import success_response, error_response
 from app.services.notifications import notify
+from app.services.reviews import recalcular_avaliacao_prestador
 
 router = APIRouter()
 
@@ -103,18 +104,7 @@ async def create_review(
         )
         pres_to_update = pres_order_obj.scalar_one_or_none()
         if pres_to_update:
-            await db.flush()
-            resumo = await db.execute(
-                select(func.avg(Avaliacao.nota), func.count(Avaliacao.id))
-                .join(OrdemServico, OrdemServico.id == Avaliacao.ordem_servico_id)
-                .where(
-                    OrdemServico.prestador_id == order.prestador_id,
-                    Avaliacao.tipo_avaliacao == "CLIENTE_AVALIA_PRESTADOR",
-                )
-            )
-            media, total = resumo.one()
-            pres_to_update.avaliacao = round(media, 2)
-            pres_to_update.total_avaliacoes = total
+            await recalcular_avaliacao_prestador(db, pres_to_update)
 
     await db.flush()
     await db.refresh(avaliacao, attribute_names=["avaliador"])

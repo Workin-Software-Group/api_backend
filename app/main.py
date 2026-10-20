@@ -1,6 +1,7 @@
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.core.config import settings
 from app.routers import (
     auth, users, addresses, providers, categories, services,
@@ -22,6 +23,16 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+    # AppError e os HTTPException das dependências de auth saem no envelope {"error": {...}}.
+    if isinstance(exc.detail, dict):
+        error = {k: v for k, v in exc.detail.items() if v is not None}
+    else:
+        error = {"code": "ERROR", "message": str(exc.detail)}
+    return JSONResponse(status_code=exc.status_code, content={"error": error}, headers=exc.headers)
 
 
 @app.exception_handler(Exception)

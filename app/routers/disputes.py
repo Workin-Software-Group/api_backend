@@ -3,11 +3,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from typing import Optional
 from datetime import datetime, timezone
+from decimal import Decimal
 from app.core.database import get_db
 from app.core.dependencies import get_current_user, get_current_admin
 from app.models.models import Usuario, Prestador, OrdemServico, Disputa
 from app.schemas.disputes import DisputeCreate, DisputeResolve
 from app.core.responses import success_response, error_response
+from app.services import escrow
+from app.services.admin import log_admin_action
 from app.services.notifications import notify, prestador_usuario_id
 
 router = APIRouter()
@@ -23,6 +26,7 @@ def _disputa_to_dict(d: Disputa) -> dict:
         "resolucao": d.resolucao,
         "percentual_cliente": float(d.percentual_cliente) if d.percentual_cliente else None,
         "observacao": d.observacao,
+        "responsavel_id": d.responsavel_id,
         "criado_em": d.criado_em.isoformat() if d.criado_em else None,
         "resolvido_em": d.resolvido_em.isoformat() if d.resolvido_em else None,
     }
@@ -147,7 +151,7 @@ async def resolve_dispute(
     admin: Usuario = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(select(Disputa).where(Disputa.id == dispute_id))
+    result = await db.execute(select(Disputa).where(Disputa.id == dispute_id).with_for_update())
     disputa = result.scalar_one_or_none()
     if not disputa:
         return error_response("NOT_FOUND", "Disputa não encontrada", status_code=404)
@@ -163,23 +167,42 @@ async def resolve_dispute(
             status_code=400,
         )
 
+    percentual_cliente = {
+        "FAVOR_CLIENTE": Decimal("100"),
+        "FAVOR_PRESTADOR": Decimal("0"),
+    }.get(body.resolucao.value, Decimal(str(body.percentual_cliente or 0)))
+
     disputa.status = "FINALIZADA"
     disputa.resolucao = body.resolucao.value
-    disputa.percentual_cliente = body.percentual_cliente
+    disputa.percentual_cliente = percentual_cliente
     disputa.observacao = body.observacao
     disputa.resolvido_por = admin.id
     disputa.resolvido_em = datetime.utcnow()
 
-    # Update order status
-    order_result = await db.execute(select(OrdemServico).where(OrdemServico.id == disputa.ordem_servico_id))
+    # Liquida o escrow conforme a decisão e encerra a OS.
+    order_result = await db.execute(
+        select(OrdemServico).where(OrdemServico.id == disputa.ordem_servico_id).with_for_update()
+    )
     order = order_result.scalar_one_or_none()
+    financeiro = None
     if order:
+        held = await escrow.find_held_payment(db, order)
+        if held is not None:
+            settlement = await escrow.settle_order(
+                db, order, held, percentual_cliente, body.destino_reembolso.value,
+                f"Resolução de disputa ({body.resolucao.value})",
+            )
+            financeiro = settlement.to_dict()
         order.status = "FINALIZADO"
+        if not order.data_fim:
+            order.data_fim = datetime.utcnow()
         for destinatario in (order.cliente_id, await prestador_usuario_id(db, order.prestador_id)):
             notify(
                 db, destinatario, "DISPUTA_RESOLVIDA", "Disputa resolvida",
                 f"A disputa da {order.codigo_os} foi resolvida.", "disputa", disputa.id,
             )
 
+    log_admin_action(db, admin, "disputa", disputa.id, "ADMIN_DISPUTA_RESOLVIDA", body.observacao,
+                     extra={"resolucao": body.resolucao.value, "financeiro": financeiro})
     await db.commit()
-    return success_response(_disputa_to_dict(disputa))
+    return success_response({**_disputa_to_dict(disputa), "financeiro": financeiro})
