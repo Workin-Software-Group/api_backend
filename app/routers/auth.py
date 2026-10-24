@@ -111,6 +111,7 @@ async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
                 "nome": user.nome,
                 "email": user.email,
                 "tipo_usuario": user.tipo_usuario,
+                "telefone": user.telefone,
                 "cpf": user.cpf,
                 "onboarding_cliente_concluido": user.onboarding_cliente_concluido,
                 "foto_perfil": user.foto_perfil,
@@ -242,6 +243,7 @@ async def verify_email(body: VerifyEmailRequest, db: AsyncSession = Depends(get_
                 "nome": user.nome,
                 "email": user.email,
                 "tipo_usuario": user.tipo_usuario,
+                "telefone": user.telefone,
                 "cpf": user.cpf,
                 "onboarding_cliente_concluido": user.onboarding_cliente_concluido,
                 "foto_perfil": user.foto_perfil,
@@ -321,6 +323,7 @@ async def google_login(body: GoogleLoginRequest, db: AsyncSession = Depends(get_
             "nome": user.nome,
             "email": user.email,
             "tipo_usuario": user.tipo_usuario,
+                "telefone": user.telefone,
                 "cpf": user.cpf,
                 "onboarding_cliente_concluido": user.onboarding_cliente_concluido,
             "foto_perfil": user.foto_perfil,
@@ -363,6 +366,7 @@ async def google_register(body: GoogleRegisterRequest, db: AsyncSession = Depend
         foto_perfil=foto,
         email_verificado=True,
         telefone=body.telefone,
+        conta_google=True,
     )
     db.add(user)
     await db.flush()
@@ -392,6 +396,7 @@ async def google_register(body: GoogleRegisterRequest, db: AsyncSession = Depend
                 "nome": user.nome,
                 "email": user.email,
                 "tipo_usuario": user.tipo_usuario,
+                "telefone": user.telefone,
                 "cpf": user.cpf,
                 "onboarding_cliente_concluido": user.onboarding_cliente_concluido,
                 "foto_perfil": user.foto_perfil,

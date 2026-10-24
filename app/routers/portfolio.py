@@ -64,7 +64,7 @@ async def add_portfolio(
     midia = PortfolioMidia(
         prestador_id=prestador.id,
         tipo=body.tipo.value,
-        url=body.url,
+        url=storage.to_path(body.url),
         descricao=body.descricao,
     )
     db.add(midia)
