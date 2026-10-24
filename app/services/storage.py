@@ -120,8 +120,16 @@ async def upload_file(bucket: str, user_id: str, file: UploadFile) -> str:
     return path
 
 
+_PUBLIC_PREFIX = "/storage/v1/object/public/portfolio/"
+
+
+def to_path(value: str) -> str:
+    """Aceita caminho ou URL pública do bucket e devolve só o caminho."""
+    return value.split(_PUBLIC_PREFIX, 1)[1] if _PUBLIC_PREFIX in value else value
+
+
 def get_public_url(path: str) -> str:
-    return f"{settings.SUPABASE_URL}/storage/v1/object/public/portfolio/{path}"
+    return f"{settings.SUPABASE_URL}{_PUBLIC_PREFIX}{to_path(path)}"
 
 
 async def create_signed_url(path: str, expires_in: int = 300) -> str:
@@ -149,7 +157,7 @@ async def delete_file(bucket: str, path: Optional[str]) -> None:
     """Remoção best-effort: falha aqui não deve travar a operação principal."""
     if not path or is_legacy_mock_url(path):
         return
-    url = f"{settings.SUPABASE_URL}/storage/v1/object/{bucket}/{path}"
+    url = f"{settings.SUPABASE_URL}/storage/v1/object/{bucket}/{to_path(path)}"
     async with httpx.AsyncClient(timeout=15.0) as client:
         try:
             await client.delete(url, headers=_headers())
