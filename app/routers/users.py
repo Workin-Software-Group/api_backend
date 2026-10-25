@@ -23,6 +23,7 @@ def _user_to_dict(user: Usuario) -> dict:
         "email": user.email,
         "telefone": user.telefone,
         "cpf": user.cpf,
+        "conta_google": user.conta_google,
         "onboarding_cliente_concluido": user.onboarding_cliente_concluido,
         "tipo_usuario": user.tipo_usuario,
         "is_verificado": user.is_verificado,
@@ -63,6 +64,8 @@ async def change_password(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    if current_user.conta_google:
+        return error_response("GOOGLE_ACCOUNT", "Contas Google não possuem senha para alterar", status_code=403)
     if not verify_password(body.senha_atual, current_user.senha_hash):
         return error_response("WRONG_PASSWORD", "Senha atual incorreta", field="senha_atual", status_code=400)
 
