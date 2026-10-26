@@ -7,8 +7,9 @@ from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
+from app.core.localizacao import escolher_endereco_principal, consulta_usuarios_no_local
 from app.core.responses import error_response, success_response
-from app.models.models import Categoria, Endereco, Prestador, Servico, Usuario
+from app.models.models import Categoria, Prestador, Servico, Usuario
 from app.schemas.providers import UpdateProviderRequest
 
 router = APIRouter()
@@ -16,15 +17,7 @@ router = APIRouter()
 
 def _prestador_to_dict(p: Prestador) -> dict:
     usuario = p.usuario
-    enderecos = sorted(
-        usuario.enderecos if usuario else [],
-        key=lambda e: e.criado_em.isoformat() if e.criado_em else "",
-        reverse=True,
-    )
-    endereco = next(
-        (e for e in enderecos if e.latitude is not None and e.longitude is not None),
-        enderecos[0] if enderecos else None,
-    )
+    endereco = escolher_endereco_principal(usuario.enderecos if usuario else [])
     servicos_ativos = [servico for servico in p.servicos if servico.is_ativo]
     categorias = sorted(
         {
@@ -71,6 +64,7 @@ def _prestador_to_dict(p: Prestador) -> dict:
         "tipo_servico": categorias[0] if categorias else None,
         "preco_from": min(precos) if precos else None,
         "cidade": endereco.cidade if endereco else None,
+        "estado": endereco.estado if endereco else None,
         "latitude": float(endereco.latitude)
         if endereco and endereco.latitude is not None
         else None,
@@ -162,6 +156,7 @@ async def list_providers(
     categoria_id: Optional[str] = Query(None),
     categoria: Optional[str] = Query(None),
     cidade: Optional[str] = Query(None),
+    estado: Optional[str] = Query(None),
     avaliacao_min: Optional[float] = Query(None),
     min_avaliacao: Optional[float] = Query(None),
     preco_min: Optional[float] = Query(None),
@@ -211,9 +206,11 @@ async def list_providers(
                 )
             )
 
-    if cidade:
-        user_ids = select(Endereco.usuario_id).where(Endereco.cidade.ilike(f"%{cidade}%"))
-        query = query.where(Prestador.usuario_id.in_(user_ids))
+    filtro_local = consulta_usuarios_no_local(estado, cidade)
+    if isinstance(filtro_local, str):
+        return success_response([], meta={"has_more": False, "next_cursor": None})
+    if filtro_local is not None:
+        query = query.where(Prestador.usuario_id.in_(filtro_local))
 
     rating_min = avaliacao_min if avaliacao_min is not None else min_avaliacao
     if rating_min is not None:
