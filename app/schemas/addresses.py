@@ -1,4 +1,4 @@
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 from typing import Optional
 from decimal import Decimal
 
@@ -28,6 +28,7 @@ class AddressCreate(BaseModel):
     latitude: Optional[Decimal] = None
     longitude: Optional[Decimal] = None
     is_principal: Optional[bool] = False
+    raio_atuacao_km: int = Field(default=10, ge=1, le=100)
 
     @field_validator("estado")
     @classmethod
@@ -51,6 +52,7 @@ class AddressUpdate(BaseModel):
     latitude: Optional[Decimal] = None
     longitude: Optional[Decimal] = None
     is_principal: Optional[bool] = None
+    raio_atuacao_km: Optional[int] = Field(default=None, ge=1, le=100)
 
     @field_validator("estado")
     @classmethod
@@ -75,3 +77,4 @@ class AddressResponse(BaseModel):
     longitude: Optional[Decimal]
     apelido: Optional[str] = None
     is_principal: bool = False
+    raio_atuacao_km: int = 10

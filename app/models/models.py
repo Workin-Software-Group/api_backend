@@ -65,6 +65,7 @@ class Endereco(Base):
     latitude = Column(Numeric)
     longitude = Column(Numeric)
     is_principal = Column(Boolean, default=False, nullable=False)
+    raio_atuacao_km = Column(Integer, nullable=False, default=10, server_default="10")
     criado_em = Column(DateTime, default=func.now())
 
     usuario = relationship("Usuario", back_populates="enderecos")

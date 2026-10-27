@@ -15,9 +15,41 @@ from app.schemas.providers import UpdateProviderRequest
 router = APIRouter()
 
 
+def _areas_atendimento(enderecos) -> list[dict]:
+    itens = list(enderecos or [])
+    itens.sort(
+        key=lambda endereco: (
+            not bool(endereco.is_principal),
+            endereco.criado_em is None,
+            endereco.criado_em or "",
+            endereco.id or "",
+        )
+    )
+    areas = []
+    for endereco in itens:
+        if not any(
+            (getattr(endereco, campo, None) or "").strip()
+            for campo in ("bairro", "cidade", "estado")
+        ):
+            continue
+        areas.append(
+            {
+                "apelido": endereco.apelido,
+                "bairro": endereco.bairro,
+                "cidade": endereco.cidade,
+                "estado": endereco.estado,
+                "is_principal": bool(endereco.is_principal),
+                "raio_atuacao_km": endereco.raio_atuacao_km,
+            }
+        )
+    return areas
+
+
 def _prestador_to_dict(p: Prestador) -> dict:
     usuario = p.usuario
-    endereco = escolher_endereco_principal(usuario.enderecos if usuario else [])
+    enderecos = usuario.enderecos if usuario else []
+    endereco = escolher_endereco_principal(enderecos)
+    areas = _areas_atendimento(enderecos)
     servicos_ativos = [servico for servico in p.servicos if servico.is_ativo]
     categorias = sorted(
         {
@@ -63,8 +95,10 @@ def _prestador_to_dict(p: Prestador) -> dict:
         "categoria_ids": [c.id for c in p.categorias],
         "tipo_servico": categorias[0] if categorias else None,
         "preco_from": min(precos) if precos else None,
+        "bairro": endereco.bairro if endereco else None,
         "cidade": endereco.cidade if endereco else None,
         "estado": endereco.estado if endereco else None,
+        "areas": areas,
         "latitude": float(endereco.latitude)
         if endereco and endereco.latitude is not None
         else None,
