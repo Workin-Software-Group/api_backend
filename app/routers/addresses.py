@@ -23,6 +23,7 @@ def _addr_to_dict(addr: Endereco) -> dict:
         "latitude": float(addr.latitude) if addr.latitude else None,
         "longitude": float(addr.longitude) if addr.longitude else None,
         "is_principal": addr.is_principal,
+        "raio_atuacao_km": addr.raio_atuacao_km,
     }
 
 
@@ -54,6 +55,7 @@ async def create_address(
         latitude=body.latitude,
         longitude=body.longitude,
         is_principal=body.is_principal or False,
+        raio_atuacao_km=body.raio_atuacao_km,
     )
     if body.is_principal:
         result = await db.execute(select(Endereco).where(Endereco.usuario_id == current_user.id))

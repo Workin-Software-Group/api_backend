@@ -8,6 +8,7 @@ from sqlalchemy.orm import selectinload
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
+from app.core.localizacao import condicoes_endereco
 from app.core.responses import error_response, success_response
 from app.models.models import Categoria, Endereco, Prestador, Solicitacao, Usuario, prestador_categorias
 from app.schemas.requests import RequestCreate
@@ -219,6 +220,8 @@ async def list_requests(
 async def list_available_requests(
     categoria_id: Optional[str] = Query(None),
     urgencia: Optional[str] = Query(None),
+    estado: Optional[str] = Query(None),
+    cidade: Optional[str] = Query(None),
     limit: int = Query(20, le=100),
     cursor: Optional[str] = Query(None),
     current_user: Usuario = Depends(get_current_user),
@@ -242,6 +245,11 @@ async def list_available_requests(
             query = query.where(Solicitacao.categoria_id.in_(categoria_ids))
     if urgencia:
         query = query.where(Solicitacao.urgencia == urgencia)
+    local = condicoes_endereco(estado, cidade, principal=False)
+    if isinstance(local, str):
+        return success_response([], meta={"has_more": False, "next_cursor": None})
+    if local:
+        query = query.join(Solicitacao.endereco).where(*local)
     if cursor:
         query = query.where(Solicitacao.criado_em < cursor)
 
