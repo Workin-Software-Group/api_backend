@@ -1,5 +1,5 @@
 from pydantic import BaseModel
-from typing import Optional
+from typing import List, Optional
 from enum import Enum
 
 
@@ -23,6 +23,7 @@ class RequestCreate(BaseModel):
     endereco_id: str
     urgencia: Urgencia
     prestador_id: Optional[str] = None
+    fotos: List[str] = []
 
 
 class RequestResponse(BaseModel):
