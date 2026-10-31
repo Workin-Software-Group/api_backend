@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     MAX_SERVICES_PER_PROVIDER: int = 50
     MAX_PORTFOLIO_MEDIA: int = 30
     MAX_OPEN_REQUESTS: int = 5
+    MAX_REQUEST_PHOTOS: int = 5
     MAX_NEGOTIATION_ROUNDS: int = 10
     MIN_WITHDRAWAL_AMOUNT: float = 20.0
     MAX_WITHDRAWAL_AMOUNT: float = 50000.0

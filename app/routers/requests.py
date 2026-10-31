@@ -1,6 +1,6 @@
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, File, Query, UploadFile
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -10,8 +10,17 @@ from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.core.localizacao import condicoes_endereco
 from app.core.responses import error_response, success_response
-from app.models.models import Categoria, Endereco, Prestador, Solicitacao, Usuario, prestador_categorias
+from app.models.models import (
+    Categoria,
+    Endereco,
+    Prestador,
+    Solicitacao,
+    SolicitacaoFoto,
+    Usuario,
+    prestador_categorias,
+)
 from app.schemas.requests import RequestCreate
+from app.services import storage
 from app.services.notifications import notify
 
 router = APIRouter()
@@ -21,6 +30,7 @@ _LOAD_OPTS = (
     selectinload(Solicitacao.endereco),
     selectinload(Solicitacao.cliente),
     selectinload(Solicitacao.propostas),
+    selectinload(Solicitacao.fotos),
 )
 
 
@@ -55,6 +65,7 @@ def _request_to_dict(s: Solicitacao, current_user: Optional[Usuario] = None) -> 
         "endereco_id": s.endereco_id,
         "prestador_id": s.prestador_id,
         "cliente_id": s.cliente_id,
+        "fotos": [storage.get_public_url(f.url) for f in s.fotos],
         "criado_em": s.criado_em.isoformat() if s.criado_em else None,
         "cliente": {
             "id": s.cliente.id,
@@ -90,6 +101,18 @@ def _request_to_dict(s: Solicitacao, current_user: Optional[Usuario] = None) -> 
     }
 
 
+@router.post("/upload")
+async def upload_request_photo(
+    file: UploadFile = File(...),
+    current_user: Usuario = Depends(get_current_user),
+):
+    if current_user.tipo_usuario not in ("CLIENTE", "AMBOS"):
+        return error_response("FORBIDDEN", "Apenas clientes podem anexar fotos", status_code=403)
+
+    path = await storage.upload_file("portfolio", current_user.id, file)
+    return success_response({"path": path, "url": storage.get_public_url(path)})
+
+
 @router.post("", status_code=201)
 async def create_request(
     body: RequestCreate,
@@ -123,6 +146,14 @@ async def create_request(
     if not cat_result.scalar_one_or_none():
         return error_response("NOT_FOUND", "Categoria não encontrada", field="categoria_id", status_code=404)
 
+    if len(body.fotos) > settings.MAX_REQUEST_PHOTOS:
+        return error_response(
+            "TOO_MANY_PHOTOS",
+            f"Limite de {settings.MAX_REQUEST_PHOTOS} fotos por solicitação",
+            field="fotos",
+            status_code=400,
+        )
+
     alvo = None
     if body.prestador_id:
         alvo = await db.scalar(
@@ -138,6 +169,7 @@ async def create_request(
         descricao=body.descricao,
         endereco_id=body.endereco_id,
         prestador_id=alvo.id if alvo else None,
+        fotos=[SolicitacaoFoto(url=storage.to_path(f)) for f in body.fotos],
         urgencia=body.urgencia.value,
         status="ABERTA",
     )
