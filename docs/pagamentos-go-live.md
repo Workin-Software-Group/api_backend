@@ -33,7 +33,7 @@ estorno parcial e total com idempotência (cartão de teste "APRO", porque Pix d
 - [ ] No app (build apontando para a homologação): abrir uma OS, gerar o Pix, conferir QR e copia e cola.
 - [ ] Com `PAYMENT_SIMULATION_ENABLED=true` só na homologação: "Simular pagamento" leva a OS a
       `PAGAMENTO_CONFIRMADO`, aprovar a conclusão credita 100% ao prestador.
-- [ ] Logs do `worker` e do `beat` sem erro; o job de reconciliação roda a cada 5 min.
+- [ ] Logs do `worker` e do `beat` sem erro; reconciliação a cada 5 min, lembrete/cancelamento de OS sem pagamento a cada 15 min, liberação automática a cada 30 min.
 
 ## 4. Limpeza dos dados de teste (banco de produção)
 

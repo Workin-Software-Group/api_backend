@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     PIX_EXPIRATION_MINUTES: int = 30
     # Dias após a conclusão do serviço para liberar o pagamento ao prestador sem aprovação do cliente.
     AUTO_RELEASE_DAYS: int = 5
+    # Lembrete ao cliente que não pagou, antes da data agendada; na data, a OS é cancelada.
+    PAYMENT_REMINDER_HOURS: int = 24
 
     # Storage — opcional em dev
     AWS_ACCESS_KEY_ID: str = ""

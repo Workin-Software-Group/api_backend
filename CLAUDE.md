@@ -46,7 +46,7 @@ API docs at `http://localhost:8000/docs` when running.
 - `app/services/payment.py` — Pix via Mercado Pago (Payments API `/v1/payments`): create/reuse a charge per OS, apply gateway state (always fetched from the MP API, never trusted from the webhook body), capture into escrow, refund duplicates. Read its module docstring for the idempotency guarantees and the lock order (OS first, then payment).
 - `app/integrations/mercadopago/` — `client.py` (sync SDK wrapper; call via `run_in_threadpool`; raises `MercadoPagoError` with `.retryable`) and `signature.py` (webhook `x-signature` HMAC + timestamp window).
 - `app/services/escrow.py` — custody: `hold_payment` on capture, `settle_order` to release/refund/split, `release_to_provider` for approval and auto-release.
-- `app/worker/` — Celery (broker = Redis): `process_mercadopago_payment` (webhook), `reconcile_payments` (every 5 min: confirm paid, expire, refund duplicates) and `auto_release_orders` (every 30 min). Run `celery -A app.worker.celery_app worker` and a single `beat`; tasks use a NullPool engine (`app/worker/db.py`).
+- `app/worker/` — Celery (broker = Redis): `process_mercadopago_payment` (webhook), `reconcile_payments` (every 5 min: confirm paid, expire, refund duplicates), `remind_and_expire_unpaid_orders` (every 15 min: reminds the client `PAYMENT_REMINDER_HOURS` before the scheduled date, cancels the OS when the date arrives unpaid) and `auto_release_orders` (every 30 min). Run `celery -A app.worker.celery_app worker` and a single `beat`; tasks use a NullPool engine (`app/worker/db.py`).
 
 ### API response contract
 

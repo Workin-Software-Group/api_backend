@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.datas import para_utc
 from app.core.database import get_db
 from app.core.dependencies import get_current_admin
 from app.core.responses import error_response, success_response
@@ -281,7 +282,8 @@ async def reschedule_order(
         return error_response("INVALID_STATUS", "Ordem não pode ser reagendada neste status", status_code=400)
 
     antes = {"status": order.status, "data_agendada": order.data_agendada}
-    order.data_agendada = body.data_agendada.replace(tzinfo=None) if body.data_agendada.tzinfo else body.data_agendada
+    order.data_agendada = para_utc(body.data_agendada)
+    order.lembrete_pagamento_em = None
     # Só fica AGENDADO depois de pago; sem pagamento, a data aguarda o Pix do cliente.
     order.status = "AGENDADO" if order.status in ("PAGAMENTO_CONFIRMADO", "AGENDADO") else "AGUARDANDO_PAGAMENTO"
 

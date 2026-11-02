@@ -15,6 +15,7 @@ from app.models.models import (
     Solicitacao,
 )
 from app.schemas.orders import ScheduleOrderRequest, CancelOrderRequest
+from app.core.datas import horario_br, para_utc
 from app.core.responses import success_response, error_response
 from app.services import escrow
 from app.services import payment as payment_service
@@ -189,10 +190,16 @@ async def schedule_order(
     if order.status not in ("AGUARDANDO_AGENDAMENTO", "AGUARDANDO_PAGAMENTO", "PAGAMENTO_CONFIRMADO", "AGENDADO"):
         return error_response("INVALID_STATUS", "Ordem não pode ser agendada neste status", status_code=400)
 
+    data_agendada = para_utc(body.data_agendada)
+    if data_agendada <= datetime.utcnow():
+        return error_response("INVALID_DATE", "Escolha uma data futura", field="data_agendada", status_code=400)
+
     pago = order.status in ("PAGAMENTO_CONFIRMADO", "AGENDADO")
-    order.data_agendada = body.data_agendada
+    order.data_agendada = data_agendada
     order.status = "AGENDADO" if pago else "AGUARDANDO_PAGAMENTO"
-    quando = f"{body.data_agendada:%d/%m/%Y às %H:%M}"
+    # Data nova: o lembrete de pagamento vale de novo para ela.
+    order.lembrete_pagamento_em = None
+    quando = horario_br(data_agendada)
     if pago:
         titulo, corpo = "Serviço agendado", f"{_titulo_os(order)} foi agendado para {quando}."
     else:

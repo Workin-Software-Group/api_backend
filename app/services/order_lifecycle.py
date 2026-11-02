@@ -1,6 +1,7 @@
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.datas import horario_br
 from app.models.models import Chat, OrdemServico
 from app.services.notifications import notify, prestador_usuario_id
 
@@ -15,7 +16,7 @@ async def confirm_order_payment(
     """
     if order.status == "AGUARDANDO_PAGAMENTO":
         order.status = "AGENDADO"
-        quando = f" para {order.data_agendada:%d/%m/%Y às %H:%M}" if order.data_agendada else ""
+        quando = f" para {horario_br(order.data_agendada)}" if order.data_agendada else ""
         notify(
             db, await prestador_usuario_id(db, order.prestador_id), "PAGAMENTO_RECEBIDO",
             "Pagamento confirmado",

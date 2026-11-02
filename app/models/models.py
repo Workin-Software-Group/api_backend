@@ -222,6 +222,8 @@ class OrdemServico(Base):
     data_inicio = Column(DateTime)
     data_fim = Column(DateTime)
     cliente_aprovou = Column(Boolean, default=False)
+    # Quando o cliente foi lembrado de pagar antes da data agendada (zera ao remarcar).
+    lembrete_pagamento_em = Column(DateTime, nullable=True)
     criado_em = Column(DateTime, default=func.now())
 
     proposta = relationship("Proposta")
