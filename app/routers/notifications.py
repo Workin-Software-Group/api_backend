@@ -1,13 +1,46 @@
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, delete
+from pydantic import BaseModel, Field
 from typing import Optional
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
-from app.models.models import Usuario, Notificacao
+from app.models.models import Usuario, Notificacao, DispositivoPush
 from app.core.responses import success_response, error_response
 
 router = APIRouter()
+
+
+class DeviceRequest(BaseModel):
+    token: str = Field(min_length=20, max_length=512)
+    plataforma: Optional[str] = Field(default=None, max_length=20)
+
+
+@router.post("/devices", status_code=204)
+async def register_device(
+    body: DeviceRequest,
+    current_user: Usuario = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Idempotente. Se o token já era de outra conta (aparelho compartilhado), passa para esta."""
+    d = await db.scalar(select(DispositivoPush).where(DispositivoPush.token == body.token))
+    if d:
+        d.usuario_id, d.plataforma = current_user.id, body.plataforma
+    else:
+        db.add(DispositivoPush(usuario_id=current_user.id, token=body.token, plataforma=body.plataforma))
+    await db.commit()
+
+
+@router.delete("/devices", status_code=204)
+async def unregister_device(
+    token: str = Query(..., max_length=512),
+    current_user: Usuario = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await db.execute(
+        delete(DispositivoPush).where(DispositivoPush.token == token, DispositivoPush.usuario_id == current_user.id)
+    )
+    await db.commit()
 
 
 def _notif_to_dict(n: Notificacao) -> dict:
