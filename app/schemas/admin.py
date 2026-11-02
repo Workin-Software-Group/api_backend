@@ -53,6 +53,7 @@ class ProviderStatusRequest(BaseModel):
 
 class AdminOrderStatusEnum(str, Enum):
     # FINALIZADO, CANCELADO e EM_DISPUTA têm efeito financeiro e só mudam pelas rotas dedicadas.
+    AGUARDANDO_AGENDAMENTO = "AGUARDANDO_AGENDAMENTO"
     AGUARDANDO_PAGAMENTO = "AGUARDANDO_PAGAMENTO"
     PAGAMENTO_CONFIRMADO = "PAGAMENTO_CONFIRMADO"
     AGENDADO = "AGENDADO"

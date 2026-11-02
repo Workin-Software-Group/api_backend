@@ -181,7 +181,7 @@ async def sync_payment(
             "status_anterior": antes,
             "status_alterado": mudou,
             "pagamento_confirmado_na_os": status_os_antes == "AGUARDANDO_PAGAMENTO"
-            and order is not None and order.status == "PAGAMENTO_CONFIRMADO",
+            and order is not None and order.status in ("AGENDADO", "PAGAMENTO_CONFIRMADO"),
         }
     )
 

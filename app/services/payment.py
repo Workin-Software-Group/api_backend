@@ -372,7 +372,8 @@ async def _capture(db: AsyncSession, order: OrdemServico, payment: Payment) -> N
     await confirm_order_payment(db, order)
     notify(
         db, order.cliente_id, "PAGAMENTO_RECEBIDO", "Pagamento confirmado",
-        f"Recebemos o seu Pix da {order.codigo_os}. O valor fica protegido até a conclusão do serviço.",
+        f"Recebemos o seu Pix da {order.codigo_os}. O agendamento está confirmado e o valor fica "
+        "protegido até você aprovar o serviço.",
         "ordem_cliente", order.id,
     )
 

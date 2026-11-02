@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import settings
+from app.core.datas import horario_br
 from app.core.responses import AppError
 from app.integrations.mercadopago.client import MercadoPagoError
 from app.models.models import Disputa, OrdemServico, Payment, PaymentStatus
@@ -137,3 +138,86 @@ async def _auto_release() -> int:
 def auto_release_orders():
     """Libera ao prestador as OS concluídas há mais de AUTO_RELEASE_DAYS sem aprovação nem disputa."""
     return asyncio.run(_auto_release())
+
+
+async def _expire_one(order_id: str, agora: datetime) -> None:
+    async with WorkerSession() as db:
+        order = await payment_service.lock_order(db, order_id)
+        if (
+            order is None or order.status != "AGUARDANDO_PAGAMENTO"
+            or not order.data_agendada or order.data_agendada > agora
+        ):
+            return
+        # Se o Pix for pago depois disto, a captura vê a OS cancelada e estorna sozinha.
+        order.status = "CANCELADO"
+        await payment_service.cancel_pending_for_order(db, order)
+        quando = horario_br(order.data_agendada)
+        notify(
+            db, order.cliente_id, "OS_CANCELADA", "Ordem de serviço cancelada",
+            f"A {order.codigo_os} foi cancelada porque o pagamento não foi feito até {quando}.",
+            "ordem_cliente", order.id,
+        )
+        notify(
+            db, await prestador_usuario_id(db, order.prestador_id), "OS_CANCELADA",
+            "Ordem de serviço cancelada",
+            f"O cliente não pagou a {order.codigo_os} até {quando} e ela foi cancelada. Não é preciso ir ao local.",
+            "ordem_prestador", order.id,
+        )
+        await db.commit()
+        logger.info("OS %s cancelada por falta de pagamento", order.id)
+
+
+async def _remind_one(order_id: str, agora: datetime, limite: datetime) -> None:
+    async with WorkerSession() as db:
+        order = await payment_service.lock_order(db, order_id)
+        if (
+            order is None or order.status != "AGUARDANDO_PAGAMENTO" or order.lembrete_pagamento_em
+            or not order.data_agendada or not agora < order.data_agendada <= limite
+        ):
+            return
+        order.lembrete_pagamento_em = agora
+        notify(
+            db, order.cliente_id, "OS_AGENDADA", "Pague para garantir o agendamento",
+            f"A {order.codigo_os} está marcada para {horario_br(order.data_agendada)}. "
+            "Se o pagamento não for feito até lá, ela será cancelada.",
+            "ordem_cliente", order.id,
+        )
+        await db.commit()
+
+
+async def _remind_and_expire() -> int:
+    agora = datetime.utcnow()
+    limite = agora + timedelta(hours=settings.PAYMENT_REMINDER_HOURS)
+    async with WorkerSession() as db:
+        vencidas = list(await db.scalars(
+            select(OrdemServico.id)
+            .where(OrdemServico.status == "AGUARDANDO_PAGAMENTO", OrdemServico.data_agendada <= agora)
+            .limit(BATCH_SIZE)
+        ))
+        lembrar = list(await db.scalars(
+            select(OrdemServico.id)
+            .where(
+                OrdemServico.status == "AGUARDANDO_PAGAMENTO",
+                OrdemServico.data_agendada > agora,
+                OrdemServico.data_agendada <= limite,
+                OrdemServico.lembrete_pagamento_em.is_(None),
+            )
+            .limit(BATCH_SIZE)
+        ))
+    for order_id in vencidas:
+        try:
+            await _expire_one(order_id, agora)
+        except (AppError, MercadoPagoError, SQLAlchemyError):
+            logger.exception("Cancelamento por falta de pagamento da OS %s falhou; tenta no próximo ciclo", order_id)
+    for order_id in lembrar:
+        try:
+            await _remind_one(order_id, agora, limite)
+        except SQLAlchemyError:
+            logger.exception("Lembrete de pagamento da OS %s falhou; tenta no próximo ciclo", order_id)
+    return len(vencidas) + len(lembrar)
+
+
+@celery_app.task
+def remind_and_expire_unpaid_orders():
+    """Lembra o cliente de pagar antes da data agendada e cancela a OS se a data chegar sem pagamento."""
+    return asyncio.run(_remind_and_expire())

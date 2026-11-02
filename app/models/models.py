@@ -213,7 +213,8 @@ class OrdemServico(Base):
     status = Column(
         String(30),
         CheckConstraint(
-            "status IN ('AGUARDANDO_PAGAMENTO','PAGAMENTO_CONFIRMADO','AGENDADO','EM_ANDAMENTO','CONCLUIDO','FINALIZADO','CANCELADO','EM_DISPUTA')"
+            "status IN ('AGUARDANDO_AGENDAMENTO','AGUARDANDO_PAGAMENTO','PAGAMENTO_CONFIRMADO','AGENDADO','EM_ANDAMENTO',"
+            "'CONCLUIDO','FINALIZADO','CANCELADO','EM_DISPUTA')"
         ),
     )
     valor_final = Column(Numeric(10, 2))
@@ -221,6 +222,8 @@ class OrdemServico(Base):
     data_inicio = Column(DateTime)
     data_fim = Column(DateTime)
     cliente_aprovou = Column(Boolean, default=False)
+    # Quando o cliente foi lembrado de pagar antes da data agendada (zera ao remarcar).
+    lembrete_pagamento_em = Column(DateTime, nullable=True)
     criado_em = Column(DateTime, default=func.now())
 
     proposta = relationship("Proposta")

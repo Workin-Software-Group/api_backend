@@ -27,6 +27,10 @@ celery_app.conf.update(
             "task": "app.worker.tasks.reconcile_payments",
             "schedule": 300.0,
         },
+        "lembrar-e-cancelar-os-sem-pagamento": {
+            "task": "app.worker.tasks.remind_and_expire_unpaid_orders",
+            "schedule": 900.0,
+        },
         "liberar-pagamentos-vencidos": {
             "task": "app.worker.tasks.auto_release_orders",
             "schedule": 1800.0,

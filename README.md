@@ -114,7 +114,7 @@ Cadastro → KYC obrigatório → Criar serviços → Receber solicitações
 
 ### Fluxo Financeiro (Escrow)
 ```
-Cliente paga Pix (Mercado Pago) = valor do serviço + 2,5%
+Prestador agenda a data → cliente paga Pix (Mercado Pago) = valor do serviço + 2,5%
     │
     ▼
 Plataforma retém (status: RETIDO)

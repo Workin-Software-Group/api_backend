@@ -46,7 +46,7 @@ API docs at `http://localhost:8000/docs` when running.
 - `app/services/payment.py` — Pix via Mercado Pago (Payments API `/v1/payments`): create/reuse a charge per OS, apply gateway state (always fetched from the MP API, never trusted from the webhook body), capture into escrow, refund duplicates. Read its module docstring for the idempotency guarantees and the lock order (OS first, then payment).
 - `app/integrations/mercadopago/` — `client.py` (sync SDK wrapper; call via `run_in_threadpool`; raises `MercadoPagoError` with `.retryable`) and `signature.py` (webhook `x-signature` HMAC + timestamp window).
 - `app/services/escrow.py` — custody: `hold_payment` on capture, `settle_order` to release/refund/split, `release_to_provider` for approval and auto-release.
-- `app/worker/` — Celery (broker = Redis): `process_mercadopago_payment` (webhook), `reconcile_payments` (every 5 min: confirm paid, expire, refund duplicates) and `auto_release_orders` (every 30 min). Run `celery -A app.worker.celery_app worker` and a single `beat`; tasks use a NullPool engine (`app/worker/db.py`).
+- `app/worker/` — Celery (broker = Redis): `process_mercadopago_payment` (webhook), `reconcile_payments` (every 5 min: confirm paid, expire, refund duplicates), `remind_and_expire_unpaid_orders` (every 15 min: reminds the client `PAYMENT_REMINDER_HOURS` before the scheduled date, cancels the OS when the date arrives unpaid) and `auto_release_orders` (every 30 min). Run `celery -A app.worker.celery_app worker` and a single `beat`; tasks use a NullPool engine (`app/worker/db.py`).
 
 ### API response contract
 
@@ -68,6 +68,7 @@ JWT Bearer tokens (`python-jose`), access token 1h / refresh token 30 days. Logo
 ### Domain flows worth knowing before touching business logic
 
 - **Proposals/negotiation**: a `Proposta` can go through up to `MAX_NEGOTIATION_ROUNDS` (10, in `config.py`) rounds of counter-offer before accept/reject. Accepting creates an `OrdemServico` automatically.
+- **Order flow**: proposal accepted → OS `AGUARDANDO_AGENDAMENTO` (chat created with it) → provider schedules → `AGUARDANDO_PAGAMENTO` → client pays Pix → `AGENDADO` → `EM_ANDAMENTO` → provider marks done `CONCLUIDO` → client approves `FINALIZADO` (escrow released). `PAGAMENTO_CONFIRMADO` only exists on legacy rows.
 - **Escrow/payments**: Pix only. The client pays `valor_final + CLIENT_FEE_PERCENT` (2.5%, `config.py`); the provider receives 100% of `valor_final`; the Mercado Pago fee comes out of the 2.5%. Funds are held (`Transacao` `RETIDO` + provider `saldo_bloqueado`) until client approval, the `AUTO_RELEASE_DAYS` auto-release, a cancellation (full refund incl. fee) or a dispute resolution (`FAVOR_PRESTADOR` releases to provider, `FAVOR_CLIENTE` refunds client; splits are proportional). Partial unique indexes guarantee at most one pending and one captured charge per OS. `PAYMENT_SIMULATION_ENABLED` (dev only, refused with `ENVIRONMENT=production`) fakes the Pix and exposes `POST /payments/{id}/simulate-approval`.
 - **Chat**: REST + WebSocket under `/api/v1` (see `chats.py`); an anti-fraud regex scanner blocks PIX keys, bank details, and external links in messages.
 - **KYC**: required (`Verificacao` model) before a provider can send proposals or withdraw funds.

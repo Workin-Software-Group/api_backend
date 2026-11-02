@@ -8,7 +8,7 @@ from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.core.config import settings
 from app.models.models import (
-    Usuario, Prestador, Solicitacao, Proposta, OrdemServico
+    Usuario, Prestador, Solicitacao, Proposta, OrdemServico, Chat
 )
 from app.schemas.proposals import ProposalCreate, CounterProposalCreate
 from app.core.responses import success_response, error_response
@@ -336,22 +336,26 @@ async def accept_proposal(
         proposta_id=proposta.id,
         cliente_id=sol.cliente_id,
         prestador_id=proposta.prestador_id,
-        status="AGUARDANDO_PAGAMENTO",
+        # O prestador agenda primeiro; o cliente paga ao receber a data (ver orders.schedule_order).
+        status="AGUARDANDO_AGENDAMENTO",
         valor_final=proposta.valor,
     )
     db.add(ordem)
-    await db.flush()  # gera ordem.id para a notificação
+    await db.flush()  # gera ordem.id para a notificação e para o chat
+    # Chat liberado desde a criação: cliente e prestador combinam a data antes do pagamento.
+    db.add(Chat(ordem_servico_id=ordem.id))
 
     if sender_is_provider:
         notify(
             db, proposta.prestador.usuario_id if proposta.prestador else None, "PROPOSTA_ACEITA",
-            "Proposta aceita!", f"Sua proposta para \"{sol.titulo}\" foi aceita ({codigo_os}).",
+            "Proposta aceita!",
+            f"Sua proposta para \"{sol.titulo}\" foi aceita ({codigo_os}). Combine com o cliente e agende o serviço.",
             "ordem_prestador", ordem.id,
         )
     else:
         notify(
             db, sol.cliente_id, "PROPOSTA_ACEITA", "Contraproposta aceita!",
-            f"O prestador aceitou sua contraproposta para \"{sol.titulo}\". Conclua o pagamento.",
+            f"O prestador aceitou sua contraproposta para \"{sol.titulo}\". Ele vai agendar o serviço com você.",
             "ordem_cliente", ordem.id,
         )
 
