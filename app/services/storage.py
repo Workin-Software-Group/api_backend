@@ -1,4 +1,4 @@
-"""Upload/download de arquivos no Supabase Storage (buckets `portfolio` e `kyc`)."""
+"""Upload/download de arquivos no Supabase Storage (buckets `portfolio`, `kyc` e `solicitacoes`)."""
 import logging
 import uuid
 from typing import Optional
@@ -19,6 +19,10 @@ BUCKET_LIMITS = {
     "portfolio": {
         "max_size": 50 * 1024 * 1024,
         "allowed_types": {"image/jpeg", "image/png", "image/webp", "video/mp4", "video/webm"},
+    },
+    "solicitacoes": {
+        "max_size": 10 * 1024 * 1024,
+        "allowed_types": {"image/jpeg", "image/png", "image/webp"},
     },
 }
 
@@ -162,7 +166,45 @@ async def create_signed_url(path: str, expires_in: int = 300) -> str:
     if not signed_path:
         raise AppError(502, "STORAGE_SIGN_FAILED", "Falha ao gerar link de acesso")
 
+    return _absolute_signed_url(signed_path)
+
+
+def _absolute_signed_url(signed_path: str) -> str:
+    """A API devolve `/object/sign/...`; o link só funciona sob `/storage/v1`."""
+    if not signed_path.startswith("/storage/v1"):
+        signed_path = f"/storage/v1{signed_path}"
     return f"{settings.SUPABASE_URL}{signed_path}"
+
+
+async def sign_many(bucket: str, paths: list[str], expires_in: int = 3600) -> dict[str, str]:
+    """Assina vários caminhos de um bucket privado em uma chamada.
+
+    Best-effort: se o Storage falhar, devolve só o que conseguiu assinar, para a
+    listagem não quebrar por causa das fotos.
+    """
+    unicos = list(dict.fromkeys(paths))
+    if not unicos:
+        return {}
+    url = f"{settings.SUPABASE_URL}/storage/v1/object/sign/{bucket}"
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        try:
+            resp = await client.post(
+                url, headers=_headers("application/json"), json={"expiresIn": expires_in, "paths": unicos}
+            )
+        except httpx.HTTPError as exc:
+            logger.error("Falha de rede ao assinar URLs (bucket=%s): %r", bucket, exc)
+            return {}
+
+    if resp.status_code != 200:
+        logger.error("Supabase Storage recusou a assinatura em lote (bucket=%s, status=%s): %s", bucket, resp.status_code, resp.text)
+        return {}
+
+    return {
+        item["path"]: _absolute_signed_url(item["signedURL"])
+        for item in resp.json()
+        if item.get("signedURL") and item.get("path")
+    }
 
 
 async def delete_file(bucket: str, path: Optional[str]) -> None:
