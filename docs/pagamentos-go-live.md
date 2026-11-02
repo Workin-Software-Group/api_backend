@@ -30,9 +30,10 @@ estorno parcial e total com idempotência (cartão de teste "APRO", porque Pix d
 - [ ] `docker compose up -d --build` (sobe `api`, `worker`, `beat`) e `docker compose exec api alembic upgrade head`.
 - [ ] No painel, **Simular notificação** do webhook: a API deve responder 200 e registrar em `webhook_events`.
       Uma notificação com assinatura errada deve receber 401.
-- [ ] No app (build apontando para a homologação): abrir uma OS, gerar o Pix, conferir QR e copia e cola.
+- [ ] No app (build apontando para a homologação): aceitar uma proposta, o prestador agendar a data,
+      o cliente gerar o Pix e conferir QR e copia e cola.
 - [ ] Com `PAYMENT_SIMULATION_ENABLED=true` só na homologação: "Simular pagamento" leva a OS a
-      `PAGAMENTO_CONFIRMADO`, aprovar a conclusão credita 100% ao prestador.
+      `AGENDADO`; chegada, concluído e aceite do cliente creditam 100% ao prestador.
 - [ ] Logs do `worker` e do `beat` sem erro; reconciliação a cada 5 min, lembrete/cancelamento de OS sem pagamento a cada 15 min, liberação automática a cada 30 min.
 
 ## 4. Limpeza dos dados de teste (banco de produção)
