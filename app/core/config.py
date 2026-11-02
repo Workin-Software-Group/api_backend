@@ -57,6 +57,11 @@ class Settings(BaseSettings):
     # Fila (Celery). Vazio usa REDIS_URL.
     CELERY_BROKER_URL: str = ""
 
+    # Push (Firebase Cloud Messaging). Ambos vazios = push desligado.
+    # FILE: caminho do JSON da service account; JSON: o conteúdo (para deploy sem arquivo).
+    FIREBASE_CREDENTIALS_FILE: str = ""
+    FIREBASE_CREDENTIALS_JSON: str = ""
+
     GOOGLE_CLIENT_ID: str = ""
 
     SEARCHIA_API_KEY: str = ""

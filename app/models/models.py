@@ -549,3 +549,13 @@ class WebhookEvent(Base):
     recebido_em = Column(DateTime, default=func.now(), nullable=False)
 
     __table_args__ = (UniqueConstraint("provedor", "request_id", name="uq_webhook_events_provedor_request"),)
+
+
+class DispositivoPush(Base):
+    """Token FCM de um aparelho. Único por token: ao trocar de conta no mesmo aparelho, o token muda de dono."""
+    __tablename__ = "dispositivos_push"
+    id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
+    usuario_id = Column(UUID(as_uuid=False), ForeignKey("usuarios.id", ondelete="CASCADE"), nullable=False, index=True)
+    token = Column(String(512), nullable=False, unique=True)
+    plataforma = Column(String(20))
+    atualizado_em = Column(DateTime, default=func.now(), onupdate=func.now())
