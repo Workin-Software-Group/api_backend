@@ -25,14 +25,14 @@ def _db_with_prestador():
     return db
 
 
-def _payment(amount="102.50", reembolsado="0", mp_id="123456"):
+def _payment(amount="102.50", reembolsado="0", mp_id="ORD01TESTE"):
     return SimpleNamespace(
-        id="pay-1", mp_payment_id=mp_id, amount=Decimal(amount),
+        id="pay-1", mp_order_id=mp_id, mp_payment_id="PAY01TESTE", amount=Decimal(amount),
         valor_reembolsado=Decimal(reembolsado), status=PaymentStatus.APPROVED,
     )
 
 
-def _held(gateway="MERCADOPAGO", gateway_id="123456", total="102.50", plataforma="2.50", prestador="100.00",
+def _held(gateway="MERCADOPAGO", gateway_id="ORD01TESTE", total="102.50", plataforma="2.50", prestador="100.00",
           payment=None):
     tx = SimpleNamespace(
         status="RETIDO",
@@ -113,27 +113,30 @@ class SettleOrderTests(unittest.IsolatedAsyncioTestCase):
     async def test_full_gateway_refund_uses_deterministic_key_and_marks_refunded(self):
         db = _db_with_prestador()
         payment = _payment()
-        with patch.object(escrow.mp_client, "refund_payment", MagicMock(return_value={"id": 999})) as refund:
+        resposta = {"id": "ORD01TESTE", "transactions": {"refunds": [{"id": "REF01", "amount": "102.50"}]}}
+        with patch.object(escrow.mp_client, "refund_order", MagicMock(return_value=resposta)) as refund:
             s = await escrow.settle_order(
                 db, _order(), _held(payment=payment), Decimal("100"), escrow.DESTINO_GATEWAY, "Reembolso"
             )
 
-        refund.assert_called_once_with("123456", None, "refund:pay-1:0.00:102.50")
+        # Estorno total: sem pagamento nem valor (corpo vazio na API de Orders).
+        refund.assert_called_once_with("ORD01TESTE", "refund:pay-1:0.00:102.50", None, None)
         self.assertEqual(s.status_reembolso, "REEMBOLSADO")
         self.assertEqual(payment.status, PaymentStatus.REFUNDED)
         self.assertEqual(payment.valor_reembolsado, Decimal("102.50"))
         [tx] = self._added(db, "Transacao")
-        self.assertEqual(tx.gateway_transaction_id, "999")
+        self.assertEqual(tx.gateway_transaction_id, "REF01")
 
     async def test_partial_gateway_refund_keeps_payment_approved(self):
         db = _db_with_prestador()
         payment = _payment()
-        with patch.object(escrow.mp_client, "refund_payment", MagicMock(return_value={"id": 1})) as refund:
+        resposta = {"id": "ORD01TESTE", "transactions": {"refunds": [{"id": "REF01", "amount": "41.00"}]}}
+        with patch.object(escrow.mp_client, "refund_order", MagicMock(return_value=resposta)) as refund:
             await escrow.settle_order(
                 db, _order(), _held(payment=payment), Decimal("40"), escrow.DESTINO_GATEWAY, "Divisão"
             )
 
-        refund.assert_called_once_with("123456", "41.00", "refund:pay-1:0.00:41.00")
+        refund.assert_called_once_with("ORD01TESTE", "refund:pay-1:0.00:41.00", "PAY01TESTE", "41.00")
         self.assertEqual(payment.status, PaymentStatus.APPROVED)
         self.assertEqual(payment.valor_reembolsado, Decimal("41.00"))
 
@@ -141,7 +144,7 @@ class SettleOrderTests(unittest.IsolatedAsyncioTestCase):
         from app.integrations.mercadopago.client import MercadoPagoError
 
         payment = _payment()
-        with patch.object(escrow.mp_client, "refund_payment", MagicMock(side_effect=MercadoPagoError("x", 500))):
+        with patch.object(escrow.mp_client, "refund_order", MagicMock(side_effect=MercadoPagoError("x", 500))):
             with self.assertRaises(AppError):
                 await escrow.refund_gateway_payment(payment, Decimal("102.50"))
         self.assertEqual(payment.valor_reembolsado, Decimal("0"))

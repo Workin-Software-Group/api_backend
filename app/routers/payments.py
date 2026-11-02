@@ -1,4 +1,5 @@
 import logging
+import re
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.concurrency import run_in_threadpool
@@ -17,6 +18,9 @@ from app.services import payment as payment_service
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+# Id de order do Mercado Pago (ex.: ORD01HRYFWNYRE1MR1E60MW3X0T2P).
+_ORDER_ID = re.compile(r"[A-Za-z0-9]{1,64}")
 
 # Intervalo mínimo entre consultas ao gateway disparadas pelo app ao acompanhar o Pix.
 _REFRESH_INTERVAL_SECONDS = 10
@@ -107,7 +111,7 @@ async def webhook(request: Request, db: AsyncSession = Depends(get_db)):
         logger.warning("Webhook Mercado Pago com assinatura inválida (topico=%s)", topico)
         return error_response("INVALID_SIGNATURE", "Assinatura inválida", status_code=401)
 
-    if topico != "payment" or not data_id.isdigit():
+    if topico != "order" or not _ORDER_ID.fullmatch(data_id):
         return success_response({"received": True, "ignored": True})
 
     try:
@@ -130,10 +134,10 @@ async def webhook(request: Request, db: AsyncSession = Depends(get_db)):
     if inserted is None:
         return success_response({"received": True, "duplicate": True})
 
-    from app.worker.tasks import process_mercadopago_payment
+    from app.worker.tasks import process_mercadopago_order
 
     try:
-        await run_in_threadpool(process_mercadopago_payment.delay, data_id)
+        await run_in_threadpool(process_mercadopago_order.delay, data_id)
     except Exception:
         # Sem fila não confirmamos: o rollback apaga o evento e o Mercado Pago reenvia.
         logger.exception("Falha ao enfileirar notificação do pagamento %s", data_id)

@@ -24,10 +24,10 @@ BATCH_SIZE = 200
 
 
 @celery_app.task(bind=True, max_retries=10)
-def process_mercadopago_payment(self, mp_payment_id: str):
+def process_mercadopago_order(self, mp_order_id: str):
     async def run():
         async with WorkerSession() as db:
-            status = await payment_service.process_gateway_notification(db, mp_payment_id)
+            status = await payment_service.process_gateway_notification(db, mp_order_id)
             await db.commit()
             return status
 
@@ -35,7 +35,7 @@ def process_mercadopago_payment(self, mp_payment_id: str):
         return asyncio.run(run())
     except MercadoPagoError as e:
         if not e.retryable:
-            logger.warning("Notificação do pagamento %s descartada: %s", mp_payment_id, e)
+            logger.warning("Notificação da order %s descartada: %s", mp_order_id, e)
             return None
         raise self.retry(exc=e, countdown=min(600, 15 * 2 ** self.request.retries))
     except SQLAlchemyError as e:

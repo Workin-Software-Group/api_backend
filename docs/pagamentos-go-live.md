@@ -1,28 +1,30 @@
 # Pix em produção: roteiro de homologação e virada
 
-Backend: branch `feature/pagamentos-fase1-pix`. App: branch `feature/pagamentos-pix` (repo `app_mobile`).
-Os dois sobem juntos: o app antigo chama `/transactions/pay`, que não existe mais.
+Integração: **API de Orders** do Mercado Pago (`/v1/orders`). A aplicação no painel precisa ser do tipo
+"API de Orders" (a API de Payments está sendo descontinuada para aplicações novas).
 
-## 1. Conta de teste no Mercado Pago (painel, feito por uma pessoa)
+## 1. Aplicação no Mercado Pago (painel, feito por uma pessoa)
 
-Entrar no [painel de desenvolvedores](https://www.mercadopago.com.br/developers/panel/app) **logado na conta vendedora de teste**
-(a do token que está no `.env` local, `TESTUSER…`):
+No [painel de desenvolvedores](https://www.mercadopago.com.br/developers/panel/app), logado na conta que vai
+receber os pagamentos (de preferência PJ):
 
-- [ ] Ativar as credenciais da aplicação. Sem isso a API responde `401 Unauthorized use of live credentials`.
-- [ ] Na conta de teste, cadastrar uma chave Pix (sem chave o Mercado Pago não gera QR Code).
-- [ ] Em **Webhooks**: URL `https://<api-de-homologação>/api/v1/payments/webhook`, evento **Pagamentos**.
+- [ ] Criar aplicação: Checkout Transparente, tipo de API **API de Orders**.
+- [ ] Copiar as **credenciais de teste** para o `.env` local (homologação, passo 2).
+- [ ] Cadastrar uma chave Pix na conta (sem chave o Mercado Pago não gera QR Code).
+- [ ] Ativar as **credenciais de produção** (vão para o `.env` do servidor no passo 5).
+- [ ] Em **Webhooks**: URL `https://api.appworkin.com.br/api/v1/payments/webhook`, evento **Order (Mercado Pago)**.
       Copiar a **assinatura secreta** para `MERCADOPAGO_WEBHOOK_SECRET`.
 
 ## 2. Homologação automática (máquina de dev, credenciais de TESTE)
 
 ```bash
-MERCADOPAGO_ACCESS_TOKEN=... MERCADOPAGO_PUBLIC_KEY=... DATABASE_URL=postgresql+asyncpg://u:p@localhost/db \
-  python scripts/homologar_mercadopago.py
+MERCADOPAGO_ACCESS_TOKEN=... DATABASE_URL=postgresql+asyncpg://u:p@localhost/db   python scripts/homologar_mercadopago.py
 ```
 
-O script recusa rodar com conta que não seja de teste. Confere: criação do Pix (QR, copia e cola,
-expiração), idempotência na criação, consulta, cancelamento, erro não retentável para id inexistente,
-estorno parcial e total com idempotência (cartão de teste "APRO", porque Pix de teste não pode ser pago).
+O script aborta se a order criada não for de sandbox. Confere: criação do Pix (QR, copia e cola,
+expiração), idempotência na criação (mesma order ou 409 + recuperação por external_reference),
+consulta, cancelamento, erro não retentável para id inexistente, aprovação (pagador "APRO", aprovado
+automaticamente no sandbox) e estorno parcial e total com idempotência.
 
 ## 3. Homologação ponta a ponta (servidor de homologação com HTTPS)
 
@@ -46,7 +48,7 @@ estorno parcial e total com idempotência (cartão de teste "APRO", porque Pix d
 ## 5. Virada para produção
 
 - [ ] Painel da conta **real** da Workin: ativar credenciais de produção, cadastrar chave Pix,
-      webhook `https://api.appworkin.com.br/api/v1/payments/webhook` (evento Pagamentos).
+      webhook `https://api.appworkin.com.br/api/v1/payments/webhook` (evento Order).
 - [ ] `.env` de produção:
       `ENVIRONMENT=production`, `MERCADOPAGO_ACCESS_TOKEN` / `MERCADOPAGO_PUBLIC_KEY` de produção,
       `MERCADOPAGO_WEBHOOK_SECRET`, `BACKEND_URL=https://api.appworkin.com.br`,

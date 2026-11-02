@@ -163,7 +163,7 @@ async def sync_payment(
     payment = (await db.execute(select(Payment).where(Payment.id == payment_id))).scalar_one_or_none()
     if not payment:
         return error_response("NOT_FOUND", "Pagamento não encontrado", status_code=404)
-    if not payment.mp_payment_id:
+    if not payment.mp_order_id:
         return error_response("NO_GATEWAY_ID", "Pagamento sem ID do Mercado Pago", status_code=400)
 
     order = await payment_service.lock_order(db, payment.order_id)
