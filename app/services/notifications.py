@@ -2,6 +2,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import Notificacao, Prestador
+from app.services.push import enfileirar
 
 
 def notify(
@@ -30,6 +31,7 @@ def notify(
             lida=False,
         )
     )
+    enfileirar(db, usuario_id, titulo, corpo, {"tipo": tipo, "entidade": entidade, "entidade_id": entidade_id})
 
 
 async def prestador_usuario_id(db: AsyncSession, prestador_id: str | None) -> str | None:

@@ -25,33 +25,34 @@ branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 
-UPGRADE_SQL = """
-REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon, authenticated;
-REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM anon, authenticated;
-REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM anon, authenticated;
-
--- Tabelas criadas daqui em diante (pelo Alembic, como postgres) também nascem fechadas.
-ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON TABLES FROM anon, authenticated;
-ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON SEQUENCES FROM anon, authenticated;
-ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON FUNCTIONS FROM anon, authenticated;
-
--- Políticas criadas manualmente para inserção anônima; a Landing Page grava via service_role.
-DROP POLICY IF EXISTS "landing pode inserir pre-cadastro" ON public.pre_cadastro_clientes;
-DROP POLICY IF EXISTS "landing pode inserir pre-cadastro" ON public.pre_cadastro_prestadores;
-
--- Segunda barreira: mesmo que um grant volte por engano, sem política nada é acessível.
+# Um comando por execute: o asyncpg não aceita vários comandos num único statement.
+UPGRADE_SQL = [
+    "REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon, authenticated",
+    "REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM anon, authenticated",
+    "REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM anon, authenticated",
+    # Tabelas criadas daqui em diante (pelo Alembic, como postgres) também nascem fechadas.
+    "ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON TABLES FROM anon, authenticated",
+    "ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON SEQUENCES FROM anon, authenticated",
+    "ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON FUNCTIONS FROM anon, authenticated",
+    # Políticas criadas manualmente para inserção anônima; a Landing Page grava via service_role.
+    'DROP POLICY IF EXISTS "landing pode inserir pre-cadastro" ON public.pre_cadastro_clientes',
+    'DROP POLICY IF EXISTS "landing pode inserir pre-cadastro" ON public.pre_cadastro_prestadores',
+    # Segunda barreira: mesmo que um grant volte por engano, sem política nada é acessível.
+    """
 DO $$
 DECLARE t record;
 BEGIN
   FOR t IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
     EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t.tablename);
   END LOOP;
-END $$;
-"""
+END $$
+""",
+]
 
 
 def upgrade() -> None:
-    op.execute(UPGRADE_SQL)
+    for stmt in UPGRADE_SQL:
+        op.execute(stmt)
 
 
 def downgrade() -> None:
