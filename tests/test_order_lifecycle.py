@@ -21,7 +21,9 @@ class OrderLifecycleTests(unittest.IsolatedAsyncioTestCase):
             add=Mock(),
             flush=AsyncMock(),
         )
-        order = SimpleNamespace(id="order-id", status="AGUARDANDO_PAGAMENTO")
+        order = SimpleNamespace(
+            id="order-id", status="AGUARDANDO_PAGAMENTO", prestador_id=None, codigo_os="OS-2026-00001"
+        )
 
         chat = await confirm_order_payment(db, order)
 

@@ -2,10 +2,10 @@ from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sess
 from sqlalchemy.orm import DeclarativeBase
 from app.core.config import settings
 
-# Pooler do Supabase em modo sessão (porta 5432) aceita só 15 conexões no total;
-# 2 workers x (5 + 2) = 14 cabe.
+# Pooler do Supabase em modo sessão (porta 5432) aceita só 15 conexões no total:
+# API 2 workers x (4 + 2) = 12, mais até 2 do worker Celery (sem pool, concurrency=2) = 14.
 engine = create_async_engine(
-    settings.DATABASE_URL, echo=False, pool_pre_ping=True, pool_size=5, max_overflow=2
+    settings.DATABASE_URL, echo=False, pool_pre_ping=True, pool_size=4, max_overflow=2
 )
 AsyncSessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 

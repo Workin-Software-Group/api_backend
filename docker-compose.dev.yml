@@ -27,6 +27,44 @@ services:
       - "host.docker.internal:host-gateway"
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: workin_worker_dev
+    restart: unless-stopped
+    command: celery -A app.worker.celery_app worker --loglevel=info --concurrency=2
+    env_file:
+      - .env
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - workin_dev_net
+    volumes:
+      - .:/app
+    healthcheck:
+      disable: true
+
+  beat:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: workin_beat_dev
+    restart: unless-stopped
+    command: celery -A app.worker.celery_app beat --loglevel=info --schedule /tmp/celerybeat-schedule
+    env_file:
+      - .env
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - workin_dev_net
+    volumes:
+      - .:/app
+    healthcheck:
+      disable: true
+
   redis:
     image: redis:7-alpine
     container_name: workin_redis_dev

@@ -31,6 +31,7 @@ from app.schemas.admin import (
     AdminReasonRequest,
 )
 from app.services import escrow
+from app.services import payment as payment_service
 from app.services.admin import iso, log_admin_action, money, notify, paginate
 from app.services.order_lifecycle import confirm_order_payment
 
@@ -374,8 +375,9 @@ async def cancel_order(
         return error_response("DISPUTE_OPEN", "Ordem em disputa: resolva pela rota de disputas", status_code=409)
 
     if order.status == "AGUARDANDO_PAGAMENTO":
-        # Nada foi pago: só encerra a OS.
+        # Nada foi pago: encerra a OS e o Pix em aberto (se pago mesmo assim, é estornado na captura).
         order.status = "CANCELADO"
+        await payment_service.cancel_pending_for_order(db, order)
         log_admin_action(db, admin, "ordem_servico", order.id, "ADMIN_OS_CANCELADA", body.motivo,
                          {"status": "AGUARDANDO_PAGAMENTO"}, {"status": "CANCELADO"})
         await _notify_parties(db, order, f"OS {order.codigo_os} cancelada pela administração", body.motivo)

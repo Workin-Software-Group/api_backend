@@ -24,6 +24,42 @@ services:
     volumes:
       - ./logs:/app/logs
 
+  # Processa webhooks de pagamento e roda os jobs agendados pelo beat.
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: workin_worker
+    restart: unless-stopped
+    command: celery -A app.worker.celery_app worker --loglevel=info --concurrency=2
+    env_file:
+      - .env
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - workin_net
+    healthcheck:
+      disable: true
+
+  # Agendador dos jobs periódicos (reconciliação de Pix e liberação automática). Rode só UMA instância.
+  beat:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: workin_beat
+    restart: unless-stopped
+    command: celery -A app.worker.celery_app beat --loglevel=info --schedule /tmp/celerybeat-schedule
+    env_file:
+      - .env
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - workin_net
+    healthcheck:
+      disable: true
+
   redis:
     image: redis:7-alpine
     container_name: workin_redis
