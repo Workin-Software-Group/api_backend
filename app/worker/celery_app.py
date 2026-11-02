@@ -1,0 +1,35 @@
+"""Fila de tarefas (Celery + Redis): processamento de webhooks e jobs periódicos de pagamento.
+
+Worker: celery -A app.worker.celery_app worker --loglevel=info --concurrency=2
+Agendador: celery -A app.worker.celery_app beat --loglevel=info
+"""
+from celery import Celery
+
+from app.core.config import settings
+
+celery_app = Celery("workin", broker=settings.celery_broker_url, include=["app.worker.tasks"])
+
+celery_app.conf.update(
+    task_serializer="json",
+    accept_content=["json"],
+    timezone="UTC",
+    enable_utc=True,
+    task_ignore_result=True,
+    # Confirma a mensagem só depois de processar: se o worker cair no meio, a tarefa volta para a fila.
+    # As tarefas são idempotentes, então reprocessar é seguro.
+    task_acks_late=True,
+    task_reject_on_worker_lost=True,
+    worker_prefetch_multiplier=1,
+    broker_connection_retry_on_startup=True,
+    broker_transport_options={"visibility_timeout": 3600},
+    beat_schedule={
+        "reconciliar-pagamentos": {
+            "task": "app.worker.tasks.reconcile_payments",
+            "schedule": 300.0,
+        },
+        "liberar-pagamentos-vencidos": {
+            "task": "app.worker.tasks.auto_release_orders",
+            "schedule": 1800.0,
+        },
+    },
+)

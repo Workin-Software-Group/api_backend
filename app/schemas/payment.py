@@ -1,15 +1,6 @@
-from pydantic import BaseModel, EmailStr
-from decimal import Decimal
+from pydantic import BaseModel
 
 
-class CreateOrderRequest(BaseModel):
+class CreatePixRequest(BaseModel):
+    # O valor vem sempre da OS no servidor; o app nunca informa quanto cobrar.
     ordem_servico_id: str
-    amount: Decimal
-    description: str
-    payer_email: EmailStr
-
-
-class CreateOrderResponse(BaseModel):
-    payment_id: str
-    mp_order_id: str
-    status: str

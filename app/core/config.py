@@ -1,8 +1,12 @@
+from pydantic import model_validator
 from pydantic_settings import BaseSettings
 from typing import List, Optional
 
 
 class Settings(BaseSettings):
+    # "production" bloqueia recursos de teste (ex.: simulação de pagamento).
+    ENVIRONMENT: str = "development"
+
     DATABASE_URL: str
     REDIS_URL: str = "redis://localhost:6379/0"
     REDIS_PASSWORD: Optional[str] = None
@@ -12,7 +16,12 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
     REFRESH_TOKEN_EXPIRE_DAYS: int = 30
 
-    PLATFORM_FEE_PERCENT: float = 15.0
+    # Taxa paga pelo cliente sobre o valor do serviço; o prestador recebe 100% do valor acordado.
+    # A tarifa do Mercado Pago sai desta taxa.
+    CLIENT_FEE_PERCENT: float = 2.5
+    PIX_EXPIRATION_MINUTES: int = 30
+    # Dias após a conclusão do serviço para liberar o pagamento ao prestador sem aprovação do cliente.
+    AUTO_RELEASE_DAYS: int = 5
 
     # Storage — opcional em dev
     AWS_ACCESS_KEY_ID: str = ""
@@ -32,14 +41,19 @@ class Settings(BaseSettings):
     APP_URL: str = "http://localhost:3000"
     BACKEND_URL: str = "http://localhost:8000"
 
-    # Gateways — opcional em devs
+    # Mercado Pago (Pix)
     MERCADOPAGO_ACCESS_TOKEN: str = ""
     MERCADOPAGO_PUBLIC_KEY: str = ""
     MERCADOPAGO_WEBHOOK_SECRET: str = ""
-    
-    STRIPE_SECRET_KEY: str = ""
-    STRIPE_WEBHOOK_SECRET: str = ""
+    # Janela aceita entre o "ts" assinado do webhook e o relógio do servidor.
+    MERCADOPAGO_WEBHOOK_TOLERANCE_SECONDS: int = 900
+    # Vazio usa BACKEND_URL + /api/v1/payments/webhook.
+    MERCADOPAGO_NOTIFICATION_URL: str = ""
+    # Só para desenvolvimento: gera Pix falso e permite aprovar sem o gateway.
     PAYMENT_SIMULATION_ENABLED: bool = False
+
+    # Fila (Celery). Vazio usa REDIS_URL.
+    CELERY_BROKER_URL: str = ""
 
     GOOGLE_CLIENT_ID: str = ""
 
@@ -59,6 +73,20 @@ class Settings(BaseSettings):
     DAILY_WITHDRAWAL_LIMIT: float = 100000.0
 
     model_config = {"env_file": ".env", "env_file_encoding": "utf-8", "extra": "ignore"}
+
+    @model_validator(mode="after")
+    def _bloqueia_simulacao_em_producao(self):
+        if self.ENVIRONMENT == "production" and self.PAYMENT_SIMULATION_ENABLED:
+            raise ValueError("PAYMENT_SIMULATION_ENABLED não pode ser usado com ENVIRONMENT=production")
+        return self
+
+    @property
+    def mercadopago_notification_url(self) -> str:
+        return self.MERCADOPAGO_NOTIFICATION_URL or f"{self.BACKEND_URL.rstrip('/')}/api/v1/payments/webhook"
+
+    @property
+    def celery_broker_url(self) -> str:
+        return self.CELERY_BROKER_URL or self.REDIS_URL
 
 
 settings = Settings()

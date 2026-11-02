@@ -310,6 +310,12 @@ class Carteira(Base):
     usuario = relationship("Usuario", back_populates="carteira")
     movimentos = relationship("MovimentoCarteira", back_populates="carteira")
 
+    __table_args__ = (
+        UniqueConstraint("usuario_id", name="uq_carteiras_usuario"),
+        CheckConstraint("saldo >= 0", name="ck_carteiras_saldo_nao_negativo"),
+        CheckConstraint("saldo_bloqueado >= 0", name="ck_carteiras_bloqueado_nao_negativo"),
+    )
+
 
 class MovimentoCarteira(Base):
     __tablename__ = "movimentos_carteira"
@@ -492,15 +498,51 @@ class PaymentStatus(str, enum.Enum):
     REJECTED = "rejected"
     CANCELLED = "cancelled"
     REFUNDED = "refunded"
+    CHARGED_BACK = "charged_back"
+
 
 class Payment(Base):
+    """Cobrança Pix no Mercado Pago. Uma OS pode ter várias tentativas, mas no máximo uma
+    pendente e uma capturada (índices parciais na migration d6a1f3c8e2b7)."""
     __tablename__ = "payments"
 
     id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
-    order_id = Column(UUID(as_uuid=False), ForeignKey("ordens_servico.id"), nullable=False, index=True)  # seu pedido interno
-    mp_order_id = Column(String, unique=True, nullable=True, index=True)  # ID retornado pelo MP
+    order_id = Column(UUID(as_uuid=False), ForeignKey("ordens_servico.id"), nullable=False, index=True)
+    mp_order_id = Column(String, unique=True, nullable=True, index=True)  # legado (Orders API)
+    mp_payment_id = Column(String(40), unique=True, nullable=True)
+    # Determinística por OS e tentativa: repetir a chamada ao gateway devolve a mesma cobrança.
+    idempotency_key = Column(String(100), unique=True, nullable=True)
+    tentativa = Column(Integer, nullable=False, default=1, server_default="1")
+    metodo = Column(String(20), nullable=False, default="PIX", server_default="PIX")
     status = Column(Enum(PaymentStatus), default=PaymentStatus.PENDING, nullable=False)
-    amount = Column(Numeric(10, 2), nullable=False)
-    raw_webhook_payload = Column(String, nullable=True)  # auditoria — guarda o JSON bruto recebido
+    mp_status = Column(String(30))
+    mp_status_detail = Column(String(60))
+    valor_servico = Column(Numeric(10, 2))
+    taxa_cliente = Column(Numeric(10, 2))
+    amount = Column(Numeric(10, 2), nullable=False)  # total cobrado do cliente = serviço + taxa
+    tarifa_gateway = Column(Numeric(10, 2))
+    valor_reembolsado = Column(Numeric(10, 2), nullable=False, default=0, server_default="0")
+    # True só no pagamento que quitou a OS. Aprovado e não capturado = duplicado, deve ser estornado.
+    capturado = Column(Boolean, nullable=False, default=False, server_default="false")
+    qr_code = Column(Text)
+    qr_code_base64 = Column(Text)
+    ticket_url = Column(Text)
+    expira_em = Column(DateTime)
+    aprovado_em = Column(DateTime)
+    raw_webhook_payload = Column(String, nullable=True)  # legado
     created_at = Column(DateTime, server_default="now()")
-    updated_at = Column(DateTime, server_default="now()", onupdate="now()")
+    updated_at = Column(DateTime, server_default="now()", onupdate=func.now())
+
+
+class WebhookEvent(Base):
+    """Registro de cada notificação recebida; a unicidade descarta reenvios do provedor."""
+    __tablename__ = "webhook_events"
+    id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
+    provedor = Column(String(30), nullable=False)
+    request_id = Column(String(120), nullable=False)
+    topico = Column(String(50))
+    recurso_id = Column(String(120))
+    payload = Column(JSON)
+    recebido_em = Column(DateTime, default=func.now(), nullable=False)
+
+    __table_args__ = (UniqueConstraint("provedor", "request_id", name="uq_webhook_events_provedor_request"),)

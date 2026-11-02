@@ -1,15 +1,12 @@
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
-from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
 from app.core.database import get_db
 from app.core.dependencies import get_current_admin
 from app.core.responses import error_response, success_response
-from app.integrations.mercadopago.client import mp_client
 from app.models.models import (
     Carteira,
     MovimentoCarteira,
@@ -22,8 +19,7 @@ from app.models.models import (
 from app.schemas.admin import AjusteTipoEnum, WalletAdjustmentRequest
 from app.services import escrow
 from app.services.admin import iso, log_admin_action, money, notify, paginate
-from app.services.order_lifecycle import confirm_order_payment
-from app.services.payment import PaymentService
+from app.services import payment as payment_service
 
 router = APIRouter()
 
@@ -47,9 +43,21 @@ def _payment_dict(p: Payment, with_payload: bool = False) -> dict:
     data = {
         "id": p.id,
         "order_id": p.order_id,
+        "mp_payment_id": p.mp_payment_id,
         "mp_order_id": p.mp_order_id,
+        "tentativa": p.tentativa,
+        "metodo": p.metodo,
         "status": p.status.value if p.status else None,
+        "mp_status": p.mp_status,
+        "mp_status_detail": p.mp_status_detail,
+        "valor_servico": money(p.valor_servico),
+        "taxa_cliente": money(p.taxa_cliente),
         "amount": money(p.amount),
+        "tarifa_gateway": money(p.tarifa_gateway),
+        "valor_reembolsado": money(p.valor_reembolsado),
+        "capturado": p.capturado,
+        "expira_em": iso(p.expira_em),
+        "aprovado_em": iso(p.aprovado_em),
         "created_at": iso(p.created_at),
         "updated_at": iso(p.updated_at),
     }
@@ -151,58 +159,29 @@ async def sync_payment(
     admin: Usuario = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    """Reconsulta o pedido no Mercado Pago, para quando o webhook se perdeu."""
-    payment = (
-        await db.execute(select(Payment).where(Payment.id == payment_id).with_for_update())
-    ).scalar_one_or_none()
+    """Reconsulta a cobrança no Mercado Pago, para quando o webhook se perdeu. Mesmo fluxo do worker."""
+    payment = (await db.execute(select(Payment).where(Payment.id == payment_id))).scalar_one_or_none()
     if not payment:
         return error_response("NOT_FOUND", "Pagamento não encontrado", status_code=404)
-    if not payment.mp_order_id:
+    if not payment.mp_payment_id:
         return error_response("NO_GATEWAY_ID", "Pagamento sem ID do Mercado Pago", status_code=400)
-    if not settings.MERCADOPAGO_ACCESS_TOKEN:
-        return error_response("GATEWAY_NOT_CONFIGURED", "Mercado Pago não configurado", status_code=503)
 
-    try:
-        mp_order = await run_in_threadpool(mp_client.get_order, payment.mp_order_id)
-    except ValueError as e:
-        return error_response("GATEWAY_ERROR", str(e), status_code=502)
-
-    # Orders API: status do pedido em "status"; pagamentos individuais em transactions.payments[].status.
-    mp_payments = (mp_order.get("transactions") or {}).get("payments") or []
-    mp_status = (mp_payments[0].get("status") if mp_payments else None) or mp_order.get("status")
-    status_map = {
-        "processed": "approved",
-        "accredited": "approved",
-        "approved": "approved",
-        "refunded": "refunded",
-        "canceled": "cancelled",
-        "cancelled": "cancelled",
-        "rejected": "rejected",
-        "failed": "rejected",
-    }
-    novo_status = PaymentService._map_status(status_map.get(mp_status, mp_status or ""))
-
+    order = await payment_service.lock_order(db, payment.order_id)
+    payment = await payment_service.lock_payment(db, payment_id)
     antes = payment.status.value if payment.status else None
-    pagamento_confirmado = False
-    if payment.status != novo_status:
-        payment.status = novo_status
-        if novo_status == PaymentStatus.APPROVED:
-            order = (
-                await db.execute(select(OrdemServico).where(OrdemServico.id == payment.order_id))
-            ).scalar_one_or_none()
-            if order:
-                await confirm_order_payment(db, order)
-                pagamento_confirmado = True
+    status_os_antes = order.status if order else None
+    mudou = await payment_service.refresh_from_gateway(db, order, payment)
 
     log_admin_action(db, admin, "payment", payment.id, "ADMIN_PAGAMENTO_SINCRONIZADO", None,
-                     {"status": antes}, {"status": novo_status.value}, {"mp_status": mp_status})
+                     {"status": antes}, {"status": payment.status.value}, {"mp_status": payment.mp_status})
     await db.commit()
     return success_response(
         {
             **_payment_dict(payment),
             "status_anterior": antes,
-            "status_mercadopago": mp_status,
-            "pagamento_confirmado_na_os": pagamento_confirmado,
+            "status_alterado": mudou,
+            "pagamento_confirmado_na_os": status_os_antes == "AGUARDANDO_PAGAMENTO"
+            and order is not None and order.status == "PAGAMENTO_CONFIRMADO",
         }
     )
 
