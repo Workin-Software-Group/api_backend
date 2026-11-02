@@ -1,4 +1,7 @@
-"""Cobrança Pix via Mercado Pago com custódia própria.
+"""Cobrança Pix via Mercado Pago (API de Orders) com custódia própria.
+
+Cada cobrança local corresponde a uma order no gateway (`mp_order_id`, ORD...), com um
+pagamento Pix dentro dela (`mp_payment_id`, PAY..., usado em estornos parciais).
 
 Garantias de idempotência:
 - uma cobrança pendente e uma capturada por OS (índices parciais em `payments`);
@@ -13,18 +16,17 @@ Ordem de travas para evitar deadlock: sempre a OS primeiro, depois a cobrança.
 """
 import logging
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Optional
 
-from dateutil import parser as date_parser
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.responses import AppError
-from app.integrations.mercadopago.client import MercadoPagoError, mp_client
+from app.integrations.mercadopago.client import MercadoPagoError, OrderState, mp_client, parse_order
 from app.models.models import LogAtividade, OrdemServico, Payment, PaymentStatus, Transacao, Usuario
 from app.services import escrow
 from app.services.notifications import notify
@@ -38,15 +40,18 @@ _PAYMENT_NAMESPACE = uuid.UUID("6f1d2c4e-8a3b-4f5e-9c7d-1b2a3c4d5e6f")
 # Cobrança pendente com menos tempo que isso até vencer não é reaproveitada.
 REUSE_MIN_REMAINING = timedelta(minutes=2)
 
-_STATUS_MP = {
-    "pending": PaymentStatus.PENDING,
-    "in_process": PaymentStatus.PENDING,
-    "authorized": PaymentStatus.PENDING,
-    "approved": PaymentStatus.APPROVED,
-    "in_mediation": PaymentStatus.APPROVED,
-    "rejected": PaymentStatus.REJECTED,
-    "cancelled": PaymentStatus.CANCELLED,
+# Status da order -> status local. Order paga = processed/accredited.
+_STATUS_ORDER = {
+    "created": PaymentStatus.PENDING,
+    "processing": PaymentStatus.PENDING,
+    "action_required": PaymentStatus.PENDING,
+    "in_review": PaymentStatus.PENDING,
+    "processed": PaymentStatus.APPROVED,
     "refunded": PaymentStatus.REFUNDED,
+    "canceled": PaymentStatus.CANCELLED,
+    "cancelled": PaymentStatus.CANCELLED,
+    "expired": PaymentStatus.CANCELLED,
+    "failed": PaymentStatus.REJECTED,
     "charged_back": PaymentStatus.CHARGED_BACK,
 }
 
@@ -60,8 +65,13 @@ _RANK = {
 }
 
 
-def map_mp_status(mp_status: Optional[str]) -> PaymentStatus:
-    return _STATUS_MP.get((mp_status or "").lower(), PaymentStatus.PENDING)
+def map_order_status(status: Optional[str], status_detail: Optional[str] = None) -> PaymentStatus:
+    status, detail = (status or "").lower(), (status_detail or "").lower()
+    if status == "processed" and detail == "refunded":
+        return PaymentStatus.REFUNDED
+    if status == "failed" and detail == "expired":
+        return PaymentStatus.CANCELLED
+    return _STATUS_ORDER.get(status, PaymentStatus.PENDING)
 
 
 def can_transition(atual: PaymentStatus, novo: PaymentStatus) -> bool:
@@ -72,21 +82,8 @@ def _utcnow() -> datetime:
     return datetime.utcnow()
 
 
-def _parse_mp_datetime(value: Optional[str]) -> Optional[datetime]:
-    """Datas do Mercado Pago vêm com fuso (-04:00); gravamos em UTC sem fuso, como o resto do banco."""
-    if not value:
-        return None
-    try:
-        parsed = date_parser.isoparse(value)
-    except (ValueError, TypeError):
-        return None
-    if parsed.tzinfo is not None:
-        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
-    return parsed
-
-
 def is_simulated(payment: Payment) -> bool:
-    return (payment.mp_payment_id or "").startswith("sim-")
+    return (payment.mp_order_id or "").startswith("sim-")
 
 
 def payment_to_dict(payment: Payment, order: Optional[OrdemServico] = None) -> dict:
@@ -136,27 +133,22 @@ def _log(db: AsyncSession, payment: Payment, acao: str, dados: dict) -> None:
 
 # --- Gateway (Mercado Pago ou simulação) ---
 
-def _simulated_mp(payment: Payment, status: str) -> dict:
-    return {
-        "id": payment.mp_payment_id,
-        "status": status,
-        "status_detail": "simulado",
-        "external_reference": payment.id,
-        "currency_id": "BRL",
-        "transaction_amount": float(payment.amount),
-        "transaction_amount_refunded": float(payment.valor_reembolsado or 0),
-        "date_approved": datetime.now(timezone.utc).isoformat() if status == "approved" else None,
-        "date_of_expiration": (payment.expira_em.replace(tzinfo=timezone.utc).isoformat() if payment.expira_em else None),
-        "point_of_interaction": {"transaction_data": {
-            "qr_code": f"00020126SIMULADO-WORKIN-{payment.id}",
-            "qr_code_base64": None,
-            "ticket_url": None,
-        }},
-        "fee_details": [],
-    }
+def _simulated_state(payment: Payment, status: str, detail: str) -> OrderState:
+    return OrderState(
+        order_id=payment.mp_order_id,
+        payment_id=payment.mp_payment_id,
+        status=status,
+        status_detail=detail,
+        external_reference=payment.id,
+        total_amount=escrow.to_money(payment.amount),
+        refunded_amount=escrow.to_money(payment.valor_reembolsado),
+        refund_ids=[],
+        qr_code=f"00020126SIMULADO-WORKIN-{payment.id}",
+        expires_at=payment.expira_em,
+    )
 
 
-def _mp_payload(order: OrdemServico, payment: Payment, cliente: Usuario, expira: datetime) -> dict:
+def _order_payload(order: OrdemServico, payment: Payment, cliente: Usuario) -> dict:
     nome = (cliente.nome or "").strip().split()
     payer = {"email": cliente.email}
     if nome:
@@ -166,61 +158,87 @@ def _mp_payload(order: OrdemServico, payment: Payment, cliente: Usuario, expira:
     if cliente.cpf:
         payer["identification"] = {"type": "CPF", "number": cliente.cpf}
 
-    body = {
-        "transaction_amount": float(payment.amount),
-        "description": f"Workin - {order.codigo_os}",
-        "payment_method_id": "pix",
-        "external_reference": payment.id,
-        "date_of_expiration": expira.replace(tzinfo=timezone.utc).isoformat(timespec="milliseconds"),
+    valor = str(escrow.to_money(payment.amount))  # a API recebe valores como texto ("102.50")
+    return {
+        "type": "online",
+        "processing_mode": "automatic",
+        "total_amount": valor,
+        "external_reference": payment.id,  # uuid: só letras, números e hífens, como a API exige
+        "description": f"Workin {order.codigo_os}",
         "payer": payer,
-        "metadata": {"ordem_servico_id": order.id, "tentativa": payment.tentativa},
+        "transactions": {
+            "payments": [
+                {
+                    "amount": valor,
+                    "payment_method": {"id": "pix", "type": "bank_transfer"},
+                    "expiration_time": f"PT{_pix_minutes()}M",
+                }
+            ]
+        },
     }
-    notification_url = settings.mercadopago_notification_url
-    if notification_url.startswith("https://"):  # o gateway recusa URL sem HTTPS
-        body["notification_url"] = notification_url
-    return body
 
 
-async def _gateway_get(payment: Payment) -> dict:
+def _pix_minutes() -> int:
+    # O Mercado Pago aceita expiração do Pix entre 30 minutos e 30 dias.
+    return max(30, settings.PIX_EXPIRATION_MINUTES)
+
+
+async def _gateway_get(payment: Payment) -> OrderState:
     if is_simulated(payment):
-        return _simulated_mp(payment, (payment.mp_status or "pending"))
-    return await run_in_threadpool(mp_client.get_payment, payment.mp_payment_id)
+        return _simulated_state(
+            payment, payment.mp_status or "action_required", payment.mp_status_detail or "waiting_transfer"
+        )
+    return parse_order(await run_in_threadpool(mp_client.get_order, payment.mp_order_id))
 
 
-async def _gateway_cancel(payment: Payment) -> dict:
+async def _gateway_cancel(payment: Payment) -> OrderState:
     if is_simulated(payment):
-        return _simulated_mp(payment, "cancelled")
+        return _simulated_state(payment, "canceled", "canceled")
     try:
-        return await run_in_threadpool(mp_client.cancel_payment, payment.mp_payment_id)
+        return parse_order(
+            await run_in_threadpool(mp_client.cancel_order, payment.mp_order_id, f"cancel:{payment.id}")
+        )
     except MercadoPagoError as e:
         if e.retryable:
             raise
-        # 4xx: em geral já foi pago ou encerrado; o estado atual decide.
-        return await run_in_threadpool(mp_client.get_payment, payment.mp_payment_id)
+        # 4xx (ex.: cannot_cancel_order): em geral já foi paga ou encerrada; o estado atual decide.
+        return await _gateway_get(payment)
 
 
-def _fill_from_gateway(payment: Payment, mp: dict) -> None:
-    payment.mp_payment_id = str(mp["id"])
-    tx_data = (mp.get("point_of_interaction") or {}).get("transaction_data") or {}
-    payment.qr_code = tx_data.get("qr_code") or payment.qr_code
-    payment.qr_code_base64 = tx_data.get("qr_code_base64") or payment.qr_code_base64
-    payment.ticket_url = tx_data.get("ticket_url") or payment.ticket_url
-    payment.expira_em = _parse_mp_datetime(mp.get("date_of_expiration")) or payment.expira_em
-    payment.mp_status = mp.get("status")
-    payment.mp_status_detail = mp.get("status_detail")
+def _fill_from_gateway(payment: Payment, state: OrderState) -> None:
+    payment.mp_order_id = state.order_id
+    payment.mp_payment_id = state.payment_id or payment.mp_payment_id
+    payment.qr_code = state.qr_code or payment.qr_code
+    payment.qr_code_base64 = state.qr_code_base64 or payment.qr_code_base64
+    payment.ticket_url = state.ticket_url or payment.ticket_url
+    payment.expira_em = state.expires_at or payment.expira_em
+    payment.mp_status = state.status
+    payment.mp_status_detail = state.status_detail
 
 
-def _divergence(payment: Payment, mp: dict) -> Optional[str]:
-    if str(mp.get("id")) != str(payment.mp_payment_id):
+def _divergence(payment: Payment, state: OrderState) -> Optional[str]:
+    if payment.mp_order_id and state.order_id != payment.mp_order_id:
         return "id"
-    ref = mp.get("external_reference")
-    if ref and ref != payment.id:
+    if state.external_reference and state.external_reference != payment.id:
         return "external_reference"
-    if (mp.get("currency_id") or "BRL") != "BRL":
-        return "moeda"
-    if escrow.to_money(mp.get("transaction_amount")) != escrow.to_money(payment.amount):
+    if state.total_amount != escrow.to_money(payment.amount):
         return "valor"
     return None
+
+
+async def _create_or_recover(order: OrdemServico, payment: Payment, cliente: Usuario, key: str) -> dict:
+    """Cria a order; se a chave já foi usada (criação anterior cujo commit local falhou), recupera
+    a order existente pela referência externa, que é o id determinístico da cobrança."""
+    try:
+        return await run_in_threadpool(mp_client.create_order, _order_payload(order, payment, cliente), key)
+    except MercadoPagoError as e:
+        if e.code != "idempotency_key_already_used":
+            raise
+        existente = await run_in_threadpool(mp_client.find_order_by_reference, payment.id)
+        if existente is None:
+            raise
+        logger.info("Order da cobrança %s recuperada após chave de idempotência já usada", payment.id)
+        return existente
 
 
 # --- Criação ---
@@ -269,57 +287,50 @@ async def create_or_reuse_pix(db: AsyncSession, order: OrdemServico, cliente: Us
         valor_reembolsado=Decimal("0"),
         capturado=False,
     )
-    expira = now + timedelta(minutes=settings.PIX_EXPIRATION_MINUTES)
-    payment.expira_em = expira
+    payment.expira_em = now + timedelta(minutes=_pix_minutes())
 
     if settings.PAYMENT_SIMULATION_ENABLED:
+        payment.mp_order_id = f"sim-{payment.id}"
         payment.mp_payment_id = f"sim-{payment.id}"
-        mp = _simulated_mp(payment, "pending")
+        state = _simulated_state(payment, "action_required", "waiting_transfer")
     else:
         try:
-            mp = await run_in_threadpool(
-                mp_client.create_payment, _mp_payload(order, payment, cliente, expira), key
-            )
+            state = parse_order(await _create_or_recover(order, payment, cliente, key))
         except MercadoPagoError as e:
             raise AppError(502, "PAYMENT_GATEWAY_ERROR", "Não foi possível gerar o Pix agora. Tente novamente.") from e
-        payment.mp_payment_id = str(mp.get("id"))
 
-    divergencia = _divergence(payment, mp)
+    divergencia = _divergence(payment, state)
     if divergencia:
         logger.error("Pix criado com divergência (%s) para a cobrança %s", divergencia, payment.id)
         raise AppError(502, "PAYMENT_GATEWAY_MISMATCH", "Resposta inesperada do gateway de pagamento")
 
-    _fill_from_gateway(payment, mp)
+    _fill_from_gateway(payment, state)
     db.add(payment)
     await db.flush()
     logger.info("Pix criado: cobranca=%s os=%s tentativa=%s", payment.id, order.id, tentativa)
 
     # Já veio aprovado (improvável em Pix, mas possível ao reaproveitar a chave de idempotência).
-    if map_mp_status(mp.get("status")) != PaymentStatus.PENDING:
-        await apply_gateway_state(db, order, payment, mp)
+    if map_order_status(state.status, state.status_detail) != PaymentStatus.PENDING:
+        await apply_gateway_state(db, order, payment, state)
     return payment
 
 
 # --- Aplicação do estado do gateway ---
 
-async def apply_gateway_state(db: AsyncSession, order: OrdemServico, payment: Payment, mp: dict) -> bool:
-    """Aplica o estado do Mercado Pago à cobrança (OS e cobrança já travadas). Retorna se mudou o status."""
-    divergencia = _divergence(payment, mp)
+async def apply_gateway_state(db: AsyncSession, order: OrdemServico, payment: Payment, state: OrderState) -> bool:
+    """Aplica o estado da order no gateway à cobrança (OS e cobrança já travadas). Retorna se mudou o status."""
+    divergencia = _divergence(payment, state)
     if divergencia:
         logger.error("Divergência (%s) entre gateway e cobrança %s: estado ignorado", divergencia, payment.id)
-        _log(db, payment, "PAGAMENTO_DIVERGENTE", {"campo": divergencia, "mp_status": mp.get("status")})
+        _log(db, payment, "PAGAMENTO_DIVERGENTE", {"campo": divergencia, "mp_status": state.status})
         return False
 
-    _fill_from_gateway(payment, mp)
-    fees = mp.get("fee_details") or []
-    if fees:
-        payment.tarifa_gateway = sum((escrow.to_money(f.get("amount")) for f in fees), Decimal("0"))
-    reembolsado_mp = escrow.to_money(mp.get("transaction_amount_refunded"))
-    if reembolsado_mp > escrow.to_money(payment.valor_reembolsado):
-        payment.valor_reembolsado = min(reembolsado_mp, escrow.to_money(payment.amount))
+    _fill_from_gateway(payment, state)
+    if state.refunded_amount > escrow.to_money(payment.valor_reembolsado):
+        payment.valor_reembolsado = min(state.refunded_amount, escrow.to_money(payment.amount))
 
     atual = payment.status
-    novo = map_mp_status(mp.get("status"))
+    novo = map_order_status(state.status, state.status_detail)
     if not can_transition(atual, novo):
         return False
 
@@ -327,7 +338,7 @@ async def apply_gateway_state(db: AsyncSession, order: OrdemServico, payment: Pa
     logger.info("Cobrança %s: %s -> %s", payment.id, atual.value, novo.value)
 
     if novo == PaymentStatus.APPROVED:
-        payment.aprovado_em = _parse_mp_datetime(mp.get("date_approved")) or _utcnow()
+        payment.aprovado_em = state.updated_at or _utcnow()
         await _capture(db, order, payment)
     elif novo in (PaymentStatus.REFUNDED, PaymentStatus.CHARGED_BACK) and payment.capturado:
         held = await db.execute(
@@ -335,7 +346,7 @@ async def apply_gateway_state(db: AsyncSession, order: OrdemServico, payment: Pa
                 Transacao.ordem_servico_id == order.id,
                 Transacao.tipo == "PAGAMENTO",
                 Transacao.status == "RETIDO",
-                Transacao.gateway_transaction_id == payment.mp_payment_id,
+                Transacao.gateway_transaction_id == payment.mp_order_id,
             )
         )
         if held.scalars().first() is not None:
@@ -364,7 +375,7 @@ async def _capture(db: AsyncSession, order: OrdemServico, payment: Payment) -> N
         db,
         order,
         escrow.GATEWAY_SIMULACAO if is_simulated(payment) else escrow.GATEWAY_MERCADOPAGO,
-        payment.mp_payment_id,
+        payment.mp_order_id,
         valor_total=escrow.to_money(payment.amount),
         valor_plataforma=escrow.to_money(payment.taxa_cliente),
         valor_prestador=escrow.to_money(payment.valor_servico),
@@ -412,11 +423,11 @@ async def close_pending(db: AsyncSession, order: OrdemServico, payment: Payment)
     if payment.status != PaymentStatus.PENDING:
         return
     try:
-        mp = await _gateway_cancel(payment)
+        state = await _gateway_cancel(payment)
     except MercadoPagoError:
         logger.warning("Não foi possível encerrar a cobrança %s agora", payment.id)
         return
-    await apply_gateway_state(db, order, payment, mp)
+    await apply_gateway_state(db, order, payment, state)
 
 
 async def cancel_pending_for_order(db: AsyncSession, order: OrdemServico) -> None:
@@ -432,43 +443,42 @@ async def cancel_pending_for_order(db: AsyncSession, order: OrdemServico) -> Non
 
 async def refresh_from_gateway(db: AsyncSession, order: OrdemServico, payment: Payment) -> bool:
     """Reconsulta a cobrança no gateway (OS e cobrança travadas). Falhas de rede não mudam nada."""
-    if not payment.mp_payment_id:
+    if not payment.mp_order_id:
         return False
     try:
-        mp = await _gateway_get(payment)
+        state = await _gateway_get(payment)
     except MercadoPagoError:
         logger.warning("Consulta da cobrança %s ao gateway falhou", payment.id)
         return False
-    return await apply_gateway_state(db, order, payment, mp)
+    return await apply_gateway_state(db, order, payment, state)
 
 
-async def process_gateway_notification(db: AsyncSession, mp_payment_id: str) -> Optional[str]:
-    """Processa uma notificação: consulta o gateway (fonte da verdade) e aplica. Retorna o status final."""
+async def process_gateway_notification(db: AsyncSession, mp_order_id: str) -> Optional[str]:
+    """Processa uma notificação: consulta a order no gateway (fonte da verdade) e aplica. Retorna o status final."""
     payment = (
-        await db.execute(select(Payment).where(Payment.mp_payment_id == str(mp_payment_id)))
+        await db.execute(select(Payment).where(Payment.mp_order_id == str(mp_order_id)))
     ).scalar_one_or_none()
-    mp = None
+    state = None
     if payment is None:
         # A notificação pode chegar antes do commit da criação; procura pela referência externa.
-        mp = await run_in_threadpool(mp_client.get_payment, str(mp_payment_id))
-        ref = mp.get("external_reference")
-        if ref:
-            payment = (await db.execute(select(Payment).where(Payment.id == ref))).scalar_one_or_none()
+        state = parse_order(await run_in_threadpool(mp_client.get_order, str(mp_order_id)))
+        if state.external_reference:
+            payment = (
+                await db.execute(select(Payment).where(Payment.id == state.external_reference))
+            ).scalar_one_or_none()
         if payment is None:
-            logger.warning("Notificação de pagamento %s sem cobrança local", mp_payment_id)
+            logger.warning("Notificação da order %s sem cobrança local", mp_order_id)
             return None
 
     order = await lock_order(db, payment.order_id)
     payment = await lock_payment(db, payment.id)
-    if mp is None:
-        mp = await _gateway_get(payment)
-    if payment.mp_payment_id is None:
-        payment.mp_payment_id = str(mp.get("id"))
-    await apply_gateway_state(db, order, payment, mp)
+    if state is None:
+        state = await _gateway_get(payment)
+    await apply_gateway_state(db, order, payment, state)
     return payment.status.value
 
 
 async def simulate_approval(db: AsyncSession, order: OrdemServico, payment: Payment) -> None:
     if not settings.PAYMENT_SIMULATION_ENABLED or not is_simulated(payment):
         raise AppError(403, "SIMULATION_DISABLED", "Simulação de pagamento desabilitada")
-    await apply_gateway_state(db, order, payment, _simulated_mp(payment, "approved"))
+    await apply_gateway_state(db, order, payment, _simulated_state(payment, "processed", "accredited"))

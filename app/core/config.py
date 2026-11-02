@@ -49,8 +49,6 @@ class Settings(BaseSettings):
     MERCADOPAGO_WEBHOOK_SECRET: str = ""
     # Janela aceita entre o "ts" assinado do webhook e o relógio do servidor.
     MERCADOPAGO_WEBHOOK_TOLERANCE_SECONDS: int = 900
-    # Vazio usa BACKEND_URL + /api/v1/payments/webhook.
-    MERCADOPAGO_NOTIFICATION_URL: str = ""
     # Só para desenvolvimento: gera Pix falso e permite aprovar sem o gateway.
     PAYMENT_SIMULATION_ENABLED: bool = False
 
@@ -86,10 +84,6 @@ class Settings(BaseSettings):
         if self.ENVIRONMENT == "production" and self.PAYMENT_SIMULATION_ENABLED:
             raise ValueError("PAYMENT_SIMULATION_ENABLED não pode ser usado com ENVIRONMENT=production")
         return self
-
-    @property
-    def mercadopago_notification_url(self) -> str:
-        return self.MERCADOPAGO_NOTIFICATION_URL or f"{self.BACKEND_URL.rstrip('/')}/api/v1/payments/webhook"
 
     @property
     def celery_broker_url(self) -> str:

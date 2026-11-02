@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.responses import AppError
-from app.integrations.mercadopago.client import MercadoPagoError, mp_client
+from app.integrations.mercadopago.client import MercadoPagoError, mp_client, parse_order
 from app.models.models import (
     Carteira,
     MovimentoCarteira,
@@ -98,7 +98,7 @@ async def find_held_payment(db: AsyncSession, order: OrdemServico) -> Optional[H
     payment = None
     if tx.gateway == GATEWAY_MERCADOPAGO and tx.gateway_transaction_id:
         pay_result = await db.execute(
-            select(Payment).where(Payment.mp_payment_id == tx.gateway_transaction_id).with_for_update()
+            select(Payment).where(Payment.mp_order_id == tx.gateway_transaction_id).with_for_update()
         )
         payment = pay_result.scalar_one_or_none()
     return HeldPayment(transacao=tx, payment=payment)
@@ -170,18 +170,21 @@ async def refund_gateway_payment(payment: Payment, valor: Decimal) -> tuple[str,
     if valor <= 0 or reembolsado + valor > to_money(payment.amount):
         raise AppError(409, "REFUND_EXCEEDS_PAYMENT", "Valor do estorno maior que o saldo do pagamento")
 
-    if (payment.mp_payment_id or "").startswith("sim-"):
+    if (payment.mp_order_id or "").startswith("sim-"):
         gateway, refund_id = GATEWAY_SIMULACAO, f"sim-refund-{payment.id}-{reembolsado}"
     else:
+        # Estorno total vai com corpo vazio; parcial informa o pagamento (PAY...) e o valor em texto.
         total = reembolsado == 0 and valor == to_money(payment.amount)
         key = f"refund:{payment.id}:{reembolsado}:{valor}"
         try:
             response = await run_in_threadpool(
-                mp_client.refund_payment, payment.mp_payment_id, None if total else str(valor), key
+                mp_client.refund_order, payment.mp_order_id, key,
+                None if total else payment.mp_payment_id, None if total else str(valor),
             )
         except MercadoPagoError as e:
             raise AppError(502, "GATEWAY_REFUND_FAILED", f"Falha no estorno Mercado Pago: {e}")
-        gateway, refund_id = GATEWAY_MERCADOPAGO, str(response.get("id") or "")
+        refund_ids = parse_order(response).refund_ids
+        gateway, refund_id = GATEWAY_MERCADOPAGO, (refund_ids[-1] if refund_ids else None)
 
     payment.valor_reembolsado = reembolsado + valor
     if to_money(payment.valor_reembolsado) >= to_money(payment.amount):
