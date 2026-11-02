@@ -61,10 +61,14 @@ async def add_portfolio(
             status_code=400,
         )
 
+    path = storage.to_path(body.url)
+    if not storage.is_owned_path(path, current_user.id):
+        return error_response("INVALID_MEDIA_URL", "Mídia inválida: envie o arquivo pelo upload", field="url", status_code=400)
+
     midia = PortfolioMidia(
         prestador_id=prestador.id,
         tipo=body.tipo.value,
-        url=storage.to_path(body.url),
+        url=path,
         descricao=body.descricao,
     )
     db.add(midia)

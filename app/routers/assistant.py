@@ -87,7 +87,7 @@ async def chat(
     session_error = _validate_session_owner(body.session_id, current_user)
     if session_error:
         return session_error
-    return await _post_to_searchia("/chat/", body.model_dump())
+    return await _post_to_searchia("/chat/", body.model_dump(exclude_none=True))
 
 
 @router.post("/search/providers")
@@ -98,7 +98,9 @@ async def search_providers(
     session_error = _validate_session_owner(body.session_id, current_user)
     if session_error:
         return session_error
-    return await _post_to_searchia("/search/providers", body.model_dump())
+    return await _post_to_searchia(
+        "/search/providers", body.model_dump(exclude_none=True)
+    )
 
 
 @router.post("/request-drafts")

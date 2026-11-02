@@ -65,6 +65,7 @@ class Endereco(Base):
     latitude = Column(Numeric)
     longitude = Column(Numeric)
     is_principal = Column(Boolean, default=False, nullable=False)
+    raio_atuacao_km = Column(Integer, nullable=False, default=10, server_default="10")
     criado_em = Column(DateTime, default=func.now())
 
     usuario = relationship("Usuario", back_populates="enderecos")
@@ -161,6 +162,22 @@ class Solicitacao(Base):
     categoria = relationship("Categoria", back_populates="solicitacoes")
     endereco = relationship("Endereco", back_populates="solicitacoes")
     propostas = relationship("Proposta", back_populates="solicitacao")
+    fotos = relationship(
+        "SolicitacaoFoto",
+        order_by="SolicitacaoFoto.criado_em",
+        cascade="all, delete-orphan",
+    )
+
+
+class SolicitacaoFoto(Base):
+    __tablename__ = "solicitacao_fotos"
+    id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
+    solicitacao_id = Column(
+        UUID(as_uuid=False), ForeignKey("solicitacoes.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # Caminho no bucket `portfolio`.
+    url = Column(Text, nullable=False)
+    criado_em = Column(DateTime, default=func.now())
 
 
 class Proposta(Base):

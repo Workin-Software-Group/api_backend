@@ -128,7 +128,19 @@ def to_path(value: str) -> str:
     return value.split(_PUBLIC_PREFIX, 1)[1] if _PUBLIC_PREFIX in value else value
 
 
+def is_external_url(value: Optional[str]) -> bool:
+    """URL absoluta que não aponta para o bucket de portfólio (ex.: imagens de seed)."""
+    return bool(value) and value.startswith("http") and _PUBLIC_PREFIX not in value
+
+
+def is_owned_path(path: str, user_id: str) -> bool:
+    """O caminho precisa estar na pasta do usuário e sem tentativa de travessia."""
+    return path.startswith(f"{user_id}/") and ".." not in path
+
+
 def get_public_url(path: str) -> str:
+    if is_external_url(path):
+        return path
     return f"{settings.SUPABASE_URL}{_PUBLIC_PREFIX}{to_path(path)}"
 
 
@@ -155,7 +167,7 @@ async def create_signed_url(path: str, expires_in: int = 300) -> str:
 
 async def delete_file(bucket: str, path: Optional[str]) -> None:
     """Remoção best-effort: falha aqui não deve travar a operação principal."""
-    if not path or is_legacy_mock_url(path):
+    if not path or is_legacy_mock_url(path) or is_external_url(path):
         return
     url = f"{settings.SUPABASE_URL}/storage/v1/object/{bucket}/{to_path(path)}"
     async with httpx.AsyncClient(timeout=15.0) as client:

@@ -7,6 +7,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.localizacao import consulta_usuarios_no_local, escolher_endereco_principal
 from app.core.responses import error_response
 from app.models.models import Categoria, Conversation, Prestador, Servico, Usuario
 from app.schemas.ia import ConversationMessageRequest, SearchContextRequest
@@ -25,6 +26,14 @@ def _check_searchia_key(x_searchia_key: str | None):
     return None
 
 
+def _local_do_prestador(provider: Prestador) -> tuple[str | None, str | None]:
+    usuario = provider.usuario
+    endereco = escolher_endereco_principal(usuario.enderecos if usuario else [])
+    if endereco is None:
+        return None, None
+    return endereco.cidade, endereco.estado
+
+
 def _provider_line(provider: Prestador) -> str:
     services = [service for service in provider.servicos if service.is_ativo]
     categories = sorted(
@@ -37,9 +46,12 @@ def _provider_line(provider: Prestador) -> str:
     prices = [float(service.preco_base) for service in services if service.preco_base is not None]
     service_titles = [service.titulo for service in services[:3] if service.titulo]
     price_text = f"R$ {min(prices):.2f}" if prices else "nao informado"
+    cidade, estado = _local_do_prestador(provider)
+    local = ", ".join(parte for parte in (cidade, estado) if parte) or "nao informado"
 
     return (
         f"- {provider.usuario.nome if provider.usuario else 'Prestador'} | "
+        f"local: {local} | "
         f"categorias: {', '.join(categories) or 'nao informado'} | "
         f"servicos: {', '.join(service_titles) or 'nao informado'} | "
         f"avaliacao: {float(provider.avaliacao or 0):.1f} "
@@ -58,6 +70,7 @@ def _provider_payload(provider: Prestador) -> dict:
         }
     )
     prices = [float(service.preco_base) for service in services if service.preco_base is not None]
+    cidade, estado = _local_do_prestador(provider)
 
     return {
         "id": provider.id,
@@ -77,6 +90,8 @@ def _provider_payload(provider: Prestador) -> dict:
         "is_ativo": provider.is_ativo,
         "categorias": categories,
         "preco_from": min(prices) if prices else None,
+        "cidade": cidade,
+        "estado": estado,
         "is_verificado": provider.usuario.is_verificado if provider.usuario else False,
     }
 
@@ -108,7 +123,7 @@ async def search_context(
         .outerjoin(Servico.categoria)
         .where(Prestador.is_ativo == True, Servico.is_ativo == True)
         .options(
-            selectinload(Prestador.usuario),
+            selectinload(Prestador.usuario).selectinload(Usuario.enderecos),
             selectinload(Prestador.servicos).selectinload(Servico.categoria),
         )
         .order_by(Prestador.avaliacao.desc(), Prestador.total_avaliacoes.desc())
@@ -116,6 +131,15 @@ async def search_context(
     )
     if filters:
         query = query.where(or_(*filters))
+
+    filtro_local = consulta_usuarios_no_local(body.estado, body.cidade)
+    if isinstance(filtro_local, str):
+        return {
+            "context": "Nenhum prestador real encontrado para essa busca.",
+            "providers": [],
+        }
+    if filtro_local is not None:
+        query = query.where(Prestador.usuario_id.in_(filtro_local))
 
     result = await db.execute(query)
     providers = result.unique().scalars().all()

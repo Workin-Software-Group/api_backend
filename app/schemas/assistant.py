@@ -8,6 +8,8 @@ class AssistantChatRequest(BaseModel):
         max_length=200,
         pattern=r"^[A-Za-z0-9._:-]+$",
     )
+    estado: str | None = Field(default=None, max_length=50)
+    cidade: str | None = Field(default=None, max_length=100)
 
     model_config = {"str_strip_whitespace": True}
 

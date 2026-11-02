@@ -27,6 +27,20 @@ class MidiaToDictTests(unittest.TestCase):
         )
         self.assertFalse(result["reenvio_necessario"])
 
+    def test_external_seed_url_is_returned_untouched(self):
+        url = "https://images.unsplash.com/photo-1503387762-592deb58ef4e?w=800&q=80"
+
+        result = portfolio._midia_to_dict(_midia(url=url))
+
+        self.assertEqual(result["url"], url)
+        self.assertFalse(result["reenvio_necessario"])
+
+    def test_owned_path_check(self):
+        self.assertTrue(portfolio.storage.is_owned_path("user-1/a.jpg", "user-1"))
+        self.assertFalse(portfolio.storage.is_owned_path("user-2/a.jpg", "user-1"))
+        self.assertFalse(portfolio.storage.is_owned_path("user-1/../user-2/a.jpg", "user-1"))
+        self.assertFalse(portfolio.storage.is_owned_path("https://evil.com/a.jpg", "user-1"))
+
     def test_legacy_mock_url_resolves_to_null_with_flag(self):
         midia = _midia(url="https://api.appworkin.com.br/uploads/prestador-1/file-1")
 
