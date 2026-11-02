@@ -40,7 +40,21 @@ def _visivel_para(usuario: Usuario):
     return or_(Solicitacao.prestador_id.is_(None), Solicitacao.prestador_id == meu_id)
 
 
-def _request_to_dict(s: Solicitacao, current_user: Optional[Usuario] = None) -> dict:
+FOTOS_BUCKET = "solicitacoes"
+
+
+async def _serializar(
+    solicitacoes: list[Solicitacao], current_user: Optional[Usuario] = None
+) -> list[dict]:
+    """Serializa assinando, numa única chamada, as fotos (bucket privado) de todas."""
+    urls = await storage.sign_many(FOTOS_BUCKET, [f.url for s in solicitacoes for f in s.fotos])
+    return [_request_to_dict(s, current_user, urls) for s in solicitacoes]
+
+
+def _request_to_dict(
+    s: Solicitacao, current_user: Optional[Usuario] = None, fotos_urls: Optional[dict] = None
+) -> dict:
+    fotos_urls = fotos_urls or {}
     minha_proposta = None
     if current_user and current_user.tipo_usuario in ("PRESTADOR", "AMBOS"):
         prestador_id = current_user.prestador.id if current_user.prestador else None
@@ -65,7 +79,7 @@ def _request_to_dict(s: Solicitacao, current_user: Optional[Usuario] = None) -> 
         "endereco_id": s.endereco_id,
         "prestador_id": s.prestador_id,
         "cliente_id": s.cliente_id,
-        "fotos": [storage.get_public_url(f.url) for f in s.fotos],
+        "fotos": [fotos_urls[f.url] for f in s.fotos if f.url in fotos_urls],
         "criado_em": s.criado_em.isoformat() if s.criado_em else None,
         "cliente": {
             "id": s.cliente.id,
@@ -109,8 +123,8 @@ async def upload_request_photo(
     if current_user.tipo_usuario not in ("CLIENTE", "AMBOS"):
         return error_response("FORBIDDEN", "Apenas clientes podem anexar fotos", status_code=403)
 
-    path = await storage.upload_file("portfolio", current_user.id, file)
-    return success_response({"path": path, "url": storage.get_public_url(path)})
+    path = await storage.upload_file(FOTOS_BUCKET, current_user.id, file)
+    return success_response({"path": path})
 
 
 @router.post("", status_code=201)
@@ -154,6 +168,12 @@ async def create_request(
             status_code=400,
         )
 
+    fotos_paths = [storage.to_path(f) for f in body.fotos]
+    if not all(storage.is_owned_path(p, current_user.id) for p in fotos_paths):
+        return error_response(
+            "INVALID_MEDIA_URL", "Foto inválida: envie o arquivo pelo upload", field="fotos", status_code=400
+        )
+
     alvo = None
     if body.prestador_id:
         alvo = await db.scalar(
@@ -169,7 +189,7 @@ async def create_request(
         descricao=body.descricao,
         endereco_id=body.endereco_id,
         prestador_id=alvo.id if alvo else None,
-        fotos=[SolicitacaoFoto(url=storage.to_path(f)) for f in body.fotos],
+        fotos=[SolicitacaoFoto(url=p) for p in fotos_paths],
         urgencia=body.urgencia.value,
         status="ABERTA",
     )
@@ -205,7 +225,7 @@ async def create_request(
         .options(*_LOAD_OPTS)
     )
     solicitacao = result.scalar_one()
-    return success_response(_request_to_dict(solicitacao, current_user), status_code=201)
+    return success_response((await _serializar([solicitacao], current_user))[0], status_code=201)
 
 
 @router.get("")
@@ -243,7 +263,7 @@ async def list_requests(
     next_cursor = page[-1].criado_em.isoformat() if has_more and page else None
 
     return success_response(
-        [_request_to_dict(s, current_user) for s in page],
+        await _serializar(page, current_user),
         meta={"has_more": has_more, "next_cursor": next_cursor},
     )
 
@@ -294,7 +314,7 @@ async def list_available_requests(
     next_cursor = page[-1].criado_em.isoformat() if has_more and page else None
 
     return success_response(
-        [_request_to_dict(s, current_user) for s in page],
+        await _serializar(page, current_user),
         meta={"has_more": has_more, "next_cursor": next_cursor},
     )
 
@@ -325,7 +345,7 @@ async def get_request(
         if sol.status not in ("ABERTA", "EM_NEGOCIACAO") and not has_proposal:
             return error_response("FORBIDDEN", "Acesso negado", status_code=403)
 
-    return success_response(_request_to_dict(sol, current_user))
+    return success_response((await _serializar([sol], current_user))[0])
 
 
 @router.patch("/{request_id}/cancel")
@@ -357,4 +377,4 @@ async def cancel_request(
                 f"O cliente cancelou \"{sol.titulo}\".", "solicitacao_prestador", sol.id,
             )
     await db.commit()
-    return success_response(_request_to_dict(sol, current_user))
+    return success_response((await _serializar([sol], current_user))[0])

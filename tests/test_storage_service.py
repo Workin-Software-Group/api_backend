@@ -76,7 +76,7 @@ class UploadFileTests(unittest.IsolatedAsyncioTestCase):
         ), patch("app.services.storage.httpx.AsyncClient") as client_class:
             client_class.return_value.__aenter__.return_value.post = AsyncMock(
                 return_value=_fake_response(
-                    200, {"signedURL": "/storage/v1/object/sign/kyc/user-1/doc.jpg?token=abc"}
+                    200, {"signedURL": "/object/sign/kyc/user-1/doc.jpg?token=abc"}
                 )
             )
             signed = await storage.create_signed_url("user-1/doc.jpg")
@@ -86,12 +86,42 @@ class UploadFileTests(unittest.IsolatedAsyncioTestCase):
             "https://proj.supabase.co/storage/v1/object/sign/kyc/user-1/doc.jpg?token=abc",
         )
 
+    async def test_sign_many_maps_paths_and_skips_failures(self):
+        batch = [
+            {"path": "u/a.jpg", "signedURL": "/object/sign/solicitacoes/u/a.jpg?token=1", "error": None},
+            {"path": "u/b.jpg", "signedURL": None, "error": "not found"},
+        ]
+        with patch.object(storage.settings, "SUPABASE_URL", "https://proj.supabase.co"), patch.object(
+            storage.settings, "SUPABASE_SERVICE_ROLE_KEY", "service-key"
+        ), patch("app.services.storage.httpx.AsyncClient") as client_class:
+            client_class.return_value.__aenter__.return_value.post = AsyncMock(
+                return_value=_fake_response(200, batch)
+            )
+            result = await storage.sign_many("solicitacoes", ["u/a.jpg", "u/b.jpg", "u/a.jpg"])
+
+        self.assertEqual(
+            result,
+            {"u/a.jpg": "https://proj.supabase.co/storage/v1/object/sign/solicitacoes/u/a.jpg?token=1"},
+        )
+
+    async def test_sign_many_returns_empty_when_storage_fails(self):
+        with patch.object(storage.settings, "SUPABASE_URL", "https://proj.supabase.co"), patch(
+            "app.services.storage.httpx.AsyncClient"
+        ) as client_class:
+            client_class.return_value.__aenter__.return_value.post = AsyncMock(
+                return_value=_fake_response(500)
+            )
+            result = await storage.sign_many("solicitacoes", ["u/a.jpg"])
+
+        self.assertEqual(result, {})
+
 
 def _fake_response(status_code: int, json_body: dict | None = None):
     class _Resp:
         def __init__(self, status_code, json_body):
             self.status_code = status_code
             self._json_body = json_body or {}
+            self.text = json.dumps(self._json_body)
 
         def json(self):
             return self._json_body
