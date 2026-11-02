@@ -51,6 +51,13 @@ async def create_withdrawal(
             status_code=400,
         )
 
+    # Trava a carteira antes das checagens de saldo e limite diário: saques simultâneos do mesmo
+    # usuário passam a ser processados um de cada vez.
+    wallet_result = await db.execute(
+        select(Carteira).where(Carteira.usuario_id == current_user.id).with_for_update()
+    )
+    wallet = wallet_result.scalar_one_or_none()
+
     # Check daily limit
     today = datetime.utcnow().date()
     daily_result = await db.execute(
@@ -87,8 +94,6 @@ async def create_withdrawal(
         )
 
     # Check wallet balance
-    wallet_result = await db.execute(select(Carteira).where(Carteira.usuario_id == current_user.id))
-    wallet = wallet_result.scalar_one_or_none()
     if not wallet or float(wallet.saldo or 0) < body.valor:
         return error_response("INSUFFICIENT_BALANCE", "Saldo insuficiente", status_code=400)
 

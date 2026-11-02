@@ -18,6 +18,7 @@ from app.schemas.auth import (
 )
 from app.core.responses import success_response, error_response
 from app.core.email import send_password_reset, send_verification_email
+from app.core.validators import validar_cpf
 from jose import JWTError
 import hmac
 import secrets
@@ -38,11 +39,15 @@ async def register(body: RegisterRequest, db: AsyncSession = Depends(get_db)):
     if result.scalar_one_or_none():
         return error_response("EMAIL_TAKEN", "E-mail já cadastrado", field="email", status_code=409)
 
+    if body.cpf:
+        validar_cpf(body.cpf)
+
     codigo = _gen_code()
     user = Usuario(
         nome=body.nome,
         email=body.email,
         telefone=body.telefone,
+        cpf=body.cpf,
         senha_hash=hash_password(body.senha),
         tipo_usuario=body.tipo_usuario.value,
         email_verificado=False,
@@ -355,10 +360,14 @@ async def google_register(body: GoogleRegisterRequest, db: AsyncSession = Depend
     if result.scalar_one_or_none():
         return error_response("EMAIL_TAKEN", "E-mail já cadastrado", field="email", status_code=409)
 
+    if body.cpf:
+        validar_cpf(body.cpf)
+
     nome = token_data.get("name") or email.split("@")[0]
     foto = token_data.get("picture")
 
     user = Usuario(
+        cpf=body.cpf,
         nome=nome,
         email=email,
         senha_hash=hash_password(secrets.token_urlsafe(32)),

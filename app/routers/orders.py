@@ -4,21 +4,21 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 from typing import Optional
 from datetime import datetime, timezone
+from decimal import Decimal
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.models.models import (
     Usuario,
     Prestador,
     OrdemServico,
-    Carteira,
-    MovimentoCarteira,
-    Transacao,
     Proposta,
     Solicitacao,
 )
 from app.schemas.orders import ScheduleOrderRequest, CancelOrderRequest
+from app.core.datas import horario_br, para_utc
 from app.core.responses import success_response, error_response
-from app.core.config import settings
+from app.services import escrow
+from app.services import payment as payment_service
 from app.services.notifications import notify
 
 router = APIRouter()
@@ -175,7 +175,8 @@ async def schedule_order(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(_order_query(order_id))
+    # Trava a OS: o pagamento (webhook) também muda o status dela.
+    result = await db.execute(_order_query(order_id).with_for_update())
     order = result.scalar_one_or_none()
     if not order:
         return error_response("NOT_FOUND", "Ordem de serviço não encontrada", status_code=404)
@@ -185,16 +186,26 @@ async def schedule_order(
     if not prestador or order.prestador_id != prestador.id:
         return error_response("FORBIDDEN", "Apenas o prestador pode agendar", status_code=403)
 
-    if order.status != "PAGAMENTO_CONFIRMADO":
+    # Agenda (ou muda a data) antes do pagamento; depois de pago, só reagenda.
+    if order.status not in ("AGUARDANDO_AGENDAMENTO", "AGUARDANDO_PAGAMENTO", "PAGAMENTO_CONFIRMADO", "AGENDADO"):
         return error_response("INVALID_STATUS", "Ordem não pode ser agendada neste status", status_code=400)
 
-    order.data_agendada = body.data_agendada
-    order.status = "AGENDADO"
-    notify(
-        db, order.cliente_id, "OS_AGENDADA", "Serviço agendado",
-        f"{_titulo_os(order)} foi agendado para {body.data_agendada:%d/%m/%Y às %H:%M}.",
-        "ordem_cliente", order.id,
-    )
+    data_agendada = para_utc(body.data_agendada)
+    if data_agendada <= datetime.utcnow():
+        return error_response("INVALID_DATE", "Escolha uma data futura", field="data_agendada", status_code=400)
+
+    pago = order.status in ("PAGAMENTO_CONFIRMADO", "AGENDADO")
+    order.data_agendada = data_agendada
+    order.status = "AGENDADO" if pago else "AGUARDANDO_PAGAMENTO"
+    # Data nova: o lembrete de pagamento vale de novo para ela.
+    order.lembrete_pagamento_em = None
+    quando = horario_br(data_agendada)
+    if pago:
+        titulo, corpo = "Serviço agendado", f"{_titulo_os(order)} foi agendado para {quando}."
+    else:
+        titulo = "Pague para confirmar o agendamento"
+        corpo = f"{_titulo_os(order)} foi marcado para {quando}. Faça o pagamento para confirmar."
+    notify(db, order.cliente_id, "OS_AGENDADA", titulo, corpo, "ordem_cliente", order.id)
     await db.commit()
     return success_response(_order_to_dict(order))
 
@@ -264,7 +275,7 @@ async def approve_order(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(_order_query(order_id))
+    result = await db.execute(_order_query(order_id).with_for_update())
     order = result.scalar_one_or_none()
     if not order:
         return error_response("NOT_FOUND", "Ordem de serviço não encontrada", status_code=404)
@@ -275,49 +286,11 @@ async def approve_order(
     if order.status != "CONCLUIDO":
         return error_response("INVALID_STATUS", "Ordem não pode ser aprovada neste status", status_code=400)
 
-    order.status = "FINALIZADO"
-    order.cliente_aprovou = True
-
-    # Release escrow: credit provider wallet
-    valor_plataforma = float(order.valor_final or 0) * settings.PLATFORM_FEE_PERCENT / 100
-    valor_prestador = float(order.valor_final or 0) - valor_plataforma
-
-    # Find provider's wallet via usuario
-    pres_result = await db.execute(select(Prestador).where(Prestador.id == order.prestador_id))
-    prestador = pres_result.scalar_one_or_none()
-    if prestador:
-        wallet_result = await db.execute(select(Carteira).where(Carteira.usuario_id == prestador.usuario_id))
-        wallet = wallet_result.scalar_one_or_none()
-        if wallet:
-            novo_saldo = float(wallet.saldo or 0) + valor_prestador
-            wallet.saldo = novo_saldo
-            wallet.saldo_bloqueado = max(0, float(wallet.saldo_bloqueado or 0) - valor_prestador)
-
-            movimento = MovimentoCarteira(
-                carteira_id=wallet.id,
-                tipo="LIBERACAO_ESCROW",
-                valor=valor_prestador,
-                saldo_apos=novo_saldo,
-                descricao=f"Liberação OS {order.codigo_os}",
-            )
-            db.add(movimento)
-        notify(
-            db, prestador.usuario_id, "PAGAMENTO_LIBERADO", "Pagamento liberado",
-            f"O cliente aprovou {_titulo_os(order)}. R$ {valor_prestador:.2f} liberados na sua carteira.",
-            "ordem_prestador", order.id,
-        )
-
-    # O escrow foi liberado: o pagamento retido não pode ser liquidado de novo.
-    held_result = await db.execute(
-        select(Transacao).where(
-            Transacao.ordem_servico_id == order.id,
-            Transacao.tipo == "PAGAMENTO",
-            Transacao.status == "RETIDO",
-        )
+    # Libera 100% do valor do serviço ao prestador; a taxa do cliente fica com a plataforma.
+    await escrow.release_to_provider(
+        db, order, order.prestador.usuario_id if order.prestador else None,
+        f"Cliente aprovou {_titulo_os(order)}", aprovado_pelo_cliente=True,
     )
-    for tx in held_result.scalars().all():
-        tx.status = "LIBERADO"
-
     await db.commit()
     return success_response(_order_to_dict(order))
 
@@ -329,7 +302,7 @@ async def cancel_order(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(_order_query(order_id))
+    result = await db.execute(_order_query(order_id).with_for_update())
     order = result.scalar_one_or_none()
     if not order:
         return error_response("NOT_FOUND", "Ordem de serviço não encontrada", status_code=404)
@@ -343,9 +316,20 @@ async def cancel_order(
     if not is_client and not is_provider:
         return error_response("FORBIDDEN", "Acesso negado", status_code=403)
 
-    if order.status not in ("AGUARDANDO_PAGAMENTO", "PAGAMENTO_CONFIRMADO", "AGENDADO"):
+    if order.status not in ("AGUARDANDO_AGENDAMENTO", "AGUARDANDO_PAGAMENTO", "PAGAMENTO_CONFIRMADO", "AGENDADO"):
         return error_response("INVALID_STATUS", "Ordem não pode ser cancelada neste status", status_code=400)
 
+    if order.status in ("AGUARDANDO_AGENDAMENTO", "AGUARDANDO_PAGAMENTO"):
+        # Encerra o Pix em aberto; se ele for pago mesmo assim, a captura vê a OS cancelada e estorna.
+        order.status = "CANCELADO"
+        await payment_service.cancel_pending_for_order(db, order)
+    else:
+        # Cancelamento antes do serviço começar: devolve ao cliente tudo o que pagou, taxa incluída.
+        held = await escrow.find_held_payment(db, order)
+        if held is not None:
+            await escrow.settle_order(
+                db, order, held, Decimal("100"), escrow.DESTINO_GATEWAY, "Cancelamento da OS"
+            )
     order.status = "CANCELADO"
     if is_client:
         destinatario, entidade, quem = order.prestador.usuario_id if order.prestador else None, "ordem_prestador", "O cliente"

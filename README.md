@@ -114,17 +114,18 @@ Cadastro → KYC obrigatório → Criar serviços → Receber solicitações
 
 ### Fluxo Financeiro (Escrow)
 ```
-Cliente paga
+Prestador agenda a data → cliente paga Pix (Mercado Pago) = valor do serviço + 2,5%
     │
     ▼
 Plataforma retém (status: RETIDO)
     │
     ├─ Cliente aprova conclusão ──────▶ Libera ao prestador (LIBERADO)
     ├─ Timeout 5 dias sem aprovação ──▶ Liberação automática
+    ├─ Cancelamento antes do serviço ─▶ Reembolso total ao cliente (taxa incluída)
     ├─ Disputa FAVOR_PRESTADOR ───────▶ Libera ao prestador
     └─ Disputa FAVOR_CLIENTE ─────────▶ Reembolso ao cliente (REEMBOLSADO)
 
-Split: valor_prestador = valor_total × (1 - 0.15)  [taxa padrão 15%]
+Prestador recebe 100% do valor do serviço; a plataforma fica com os 2,5% (menos a tarifa do Mercado Pago).
 ```
 
 ### Fluxo de Negociação de Propostas
@@ -152,7 +153,7 @@ Prestador envia proposta (rodada 1)
 **Contas externas necessárias:**
 - [Supabase](https://supabase.com) — banco PostgreSQL (gratuito até 500MB)
 - [Cloudflare](https://cloudflare.com) — R2 para armazenamento de mídia (opcional)
-- Gateway de pagamento: Stripe, MercadoPago ou PagMe
+- [Mercado Pago](https://www.mercadopago.com.br/developers) — gateway de pagamento (Pix)
 
 ---
 
