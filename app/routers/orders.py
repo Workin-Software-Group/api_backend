@@ -174,7 +174,8 @@ async def schedule_order(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(_order_query(order_id))
+    # Trava a OS: o pagamento (webhook) também muda o status dela.
+    result = await db.execute(_order_query(order_id).with_for_update())
     order = result.scalar_one_or_none()
     if not order:
         return error_response("NOT_FOUND", "Ordem de serviço não encontrada", status_code=404)
@@ -184,16 +185,20 @@ async def schedule_order(
     if not prestador or order.prestador_id != prestador.id:
         return error_response("FORBIDDEN", "Apenas o prestador pode agendar", status_code=403)
 
-    if order.status != "PAGAMENTO_CONFIRMADO":
+    # Agenda (ou muda a data) antes do pagamento; depois de pago, só reagenda.
+    if order.status not in ("AGUARDANDO_AGENDAMENTO", "AGUARDANDO_PAGAMENTO", "PAGAMENTO_CONFIRMADO", "AGENDADO"):
         return error_response("INVALID_STATUS", "Ordem não pode ser agendada neste status", status_code=400)
 
+    pago = order.status in ("PAGAMENTO_CONFIRMADO", "AGENDADO")
     order.data_agendada = body.data_agendada
-    order.status = "AGENDADO"
-    notify(
-        db, order.cliente_id, "OS_AGENDADA", "Serviço agendado",
-        f"{_titulo_os(order)} foi agendado para {body.data_agendada:%d/%m/%Y às %H:%M}.",
-        "ordem_cliente", order.id,
-    )
+    order.status = "AGENDADO" if pago else "AGUARDANDO_PAGAMENTO"
+    quando = f"{body.data_agendada:%d/%m/%Y às %H:%M}"
+    if pago:
+        titulo, corpo = "Serviço agendado", f"{_titulo_os(order)} foi agendado para {quando}."
+    else:
+        titulo = "Pague para confirmar o agendamento"
+        corpo = f"{_titulo_os(order)} foi marcado para {quando}. Faça o pagamento para confirmar."
+    notify(db, order.cliente_id, "OS_AGENDADA", titulo, corpo, "ordem_cliente", order.id)
     await db.commit()
     return success_response(_order_to_dict(order))
 
@@ -304,10 +309,10 @@ async def cancel_order(
     if not is_client and not is_provider:
         return error_response("FORBIDDEN", "Acesso negado", status_code=403)
 
-    if order.status not in ("AGUARDANDO_PAGAMENTO", "PAGAMENTO_CONFIRMADO", "AGENDADO"):
+    if order.status not in ("AGUARDANDO_AGENDAMENTO", "AGUARDANDO_PAGAMENTO", "PAGAMENTO_CONFIRMADO", "AGENDADO"):
         return error_response("INVALID_STATUS", "Ordem não pode ser cancelada neste status", status_code=400)
 
-    if order.status == "AGUARDANDO_PAGAMENTO":
+    if order.status in ("AGUARDANDO_AGENDAMENTO", "AGUARDANDO_PAGAMENTO"):
         # Encerra o Pix em aberto; se ele for pago mesmo assim, a captura vê a OS cancelada e estorna.
         order.status = "CANCELADO"
         await payment_service.cancel_pending_for_order(db, order)

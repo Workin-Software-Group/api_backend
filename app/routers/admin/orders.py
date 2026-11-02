@@ -251,7 +251,7 @@ async def force_order_status(
         return error_response("NO_CHANGES", "A ordem já está neste status", status_code=400)
 
     antes = order.status
-    if novo == "PAGAMENTO_CONFIRMADO" and antes == "AGUARDANDO_PAGAMENTO":
+    if novo in ("PAGAMENTO_CONFIRMADO", "AGENDADO") and antes == "AGUARDANDO_PAGAMENTO":
         # Garante o chat da OS, como no fluxo normal de confirmação de pagamento.
         await confirm_order_payment(db, order)
     order.status = novo
@@ -277,12 +277,13 @@ async def reschedule_order(
     order = await _lock_order(db, order_id)
     if not order:
         return error_response("NOT_FOUND", "Ordem de serviço não encontrada", status_code=404)
-    if order.status not in ("PAGAMENTO_CONFIRMADO", "AGENDADO"):
+    if order.status not in ("AGUARDANDO_AGENDAMENTO", "AGUARDANDO_PAGAMENTO", "PAGAMENTO_CONFIRMADO", "AGENDADO"):
         return error_response("INVALID_STATUS", "Ordem não pode ser reagendada neste status", status_code=400)
 
     antes = {"status": order.status, "data_agendada": order.data_agendada}
     order.data_agendada = body.data_agendada.replace(tzinfo=None) if body.data_agendada.tzinfo else body.data_agendada
-    order.status = "AGENDADO"
+    # Só fica AGENDADO depois de pago; sem pagamento, a data aguarda o Pix do cliente.
+    order.status = "AGENDADO" if order.status in ("PAGAMENTO_CONFIRMADO", "AGENDADO") else "AGUARDANDO_PAGAMENTO"
 
     log_admin_action(db, admin, "ordem_servico", order.id, "ADMIN_OS_REAGENDADA", body.motivo,
                      antes, {"status": order.status, "data_agendada": order.data_agendada})
@@ -374,12 +375,13 @@ async def cancel_order(
     if order.status == "EM_DISPUTA" or await _open_dispute(db, order):
         return error_response("DISPUTE_OPEN", "Ordem em disputa: resolva pela rota de disputas", status_code=409)
 
-    if order.status == "AGUARDANDO_PAGAMENTO":
+    if order.status in ("AGUARDANDO_AGENDAMENTO", "AGUARDANDO_PAGAMENTO"):
         # Nada foi pago: encerra a OS e o Pix em aberto (se pago mesmo assim, é estornado na captura).
+        antes = order.status
         order.status = "CANCELADO"
         await payment_service.cancel_pending_for_order(db, order)
         log_admin_action(db, admin, "ordem_servico", order.id, "ADMIN_OS_CANCELADA", body.motivo,
-                         {"status": "AGUARDANDO_PAGAMENTO"}, {"status": "CANCELADO"})
+                         {"status": antes}, {"status": "CANCELADO"})
         await _notify_parties(db, order, f"OS {order.codigo_os} cancelada pela administração", body.motivo)
         await db.commit()
         return success_response({**_order_dict(order), "financeiro": None})

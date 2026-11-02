@@ -22,12 +22,13 @@ class OrderLifecycleTests(unittest.IsolatedAsyncioTestCase):
             flush=AsyncMock(),
         )
         order = SimpleNamespace(
-            id="order-id", status="AGUARDANDO_PAGAMENTO", prestador_id=None, codigo_os="OS-2026-00001"
+            id="order-id", status="AGUARDANDO_PAGAMENTO", prestador_id=None, codigo_os="OS-2026-00001",
+            data_agendada=None,
         )
 
         chat = await confirm_order_payment(db, order)
 
-        self.assertEqual(order.status, "PAGAMENTO_CONFIRMADO")
+        self.assertEqual(order.status, "AGENDADO")
         self.assertEqual(chat.ordem_servico_id, order.id)
         db.add.assert_called_once_with(chat)
         db.flush.assert_awaited_once()
