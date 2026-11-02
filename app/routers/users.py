@@ -10,6 +10,7 @@ from app.models.models import Usuario, Prestador
 from app.schemas.users import UpdateUserRequest, ChangePasswordRequest, DeleteAccountRequest
 from app.core.responses import success_response, error_response
 from app.core.email import send_password_changed_notice
+from app.core.validators import validar_cpf
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +47,8 @@ async def update_me(
     db: AsyncSession = Depends(get_db),
 ):
     if body.cpf is not None:
+        if body.cpf != current_user.cpf:
+            validar_cpf(body.cpf)
         current_user.cpf = body.cpf
     if body.nome is not None:
         current_user.nome = body.nome

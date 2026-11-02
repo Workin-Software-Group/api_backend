@@ -1,4 +1,4 @@
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 from typing import Optional
 from enum import Enum
 
@@ -13,6 +13,7 @@ class RegisterRequest(BaseModel):
     nome: str
     email: EmailStr
     telefone: Optional[str] = None
+    cpf: Optional[str] = Field(default=None, pattern=r"^[0-9]{11}$")
     senha: str
     tipo_usuario: TipoUsuario
 
@@ -62,6 +63,7 @@ class GoogleRegisterRequest(BaseModel):
     id_token: str
     tipo_usuario: TipoUsuario
     telefone: Optional[str] = None
+    cpf: Optional[str] = Field(default=None, pattern=r"^[0-9]{11}$")
 
 
 class TokenResponse(BaseModel):
