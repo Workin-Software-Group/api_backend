@@ -34,6 +34,12 @@ async def send_verification_email(to: str, nome: str, codigo: str) -> bool:
     return await send(to=to, subject="Confirme seu e-mail — Workin", html=html)
 
 
+async def send_ops_alert(to: str, assunto: str, linhas: list[str]) -> bool:
+    quando = datetime.now(timezone.utc).astimezone(_BR_TZ).strftime("%d/%m/%Y às %H:%M")
+    html = _env.get_template("ops_alert.html").render(assunto=assunto, linhas=linhas, quando=quando)
+    return await send(to=to, subject=assunto, html=html)
+
+
 async def send_password_changed_notice(to: str, nome: str) -> bool:
     quando = datetime.now(timezone.utc).astimezone(_BR_TZ).strftime("%d/%m/%Y às %H:%M")
     html = _env.get_template("password_changed.html").render(nome=nome, quando=quando)

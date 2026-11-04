@@ -55,6 +55,9 @@ class Settings(BaseSettings):
     # Fila (Celery). Vazio usa REDIS_URL.
     CELERY_BROKER_URL: str = ""
 
+    # Quem recebe os alertas operacionais (worker parado, pagamento com problema), separados por vírgula.
+    ALERT_EMAILS: str = ""
+
     # Push (Firebase Cloud Messaging). Ambos vazios = push desligado.
     # FILE: caminho do JSON da service account; JSON: o conteúdo (para deploy sem arquivo).
     FIREBASE_CREDENTIALS_FILE: str = ""
@@ -84,6 +87,10 @@ class Settings(BaseSettings):
         if self.ENVIRONMENT == "production" and self.PAYMENT_SIMULATION_ENABLED:
             raise ValueError("PAYMENT_SIMULATION_ENABLED não pode ser usado com ENVIRONMENT=production")
         return self
+
+    @property
+    def alert_recipients(self) -> List[str]:
+        return [email.strip() for email in self.ALERT_EMAILS.split(",") if email.strip()]
 
     @property
     def celery_broker_url(self) -> str:
