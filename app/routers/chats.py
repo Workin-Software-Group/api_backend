@@ -12,6 +12,7 @@ from app.core.security import decode_token
 from app.models.models import Usuario, Prestador, OrdemServico, Chat, Mensagem, Notificacao, LogAtividade
 from app.schemas.chats import SendMessageRequest
 from app.core.responses import success_response, error_response
+from app.services.chat_realtime import manager
 from app.services.notifications import notify, prestador_usuario_id
 from jose import JWTError
 
@@ -309,38 +310,6 @@ async def mark_as_read(
 
     await db.commit()
     return success_response({"message": "Mensagens marcadas como lidas"})
-
-
-# WebSocket connection manager
-class ConnectionManager:
-    def __init__(self):
-        self.active_connections: dict[str, list[WebSocket]] = {}
-
-    async def connect(self, chat_id: str, websocket: WebSocket):
-        await websocket.accept()
-        if chat_id not in self.active_connections:
-            self.active_connections[chat_id] = []
-        self.active_connections[chat_id].append(websocket)
-
-    def disconnect(self, chat_id: str, websocket: WebSocket):
-        if (
-            chat_id in self.active_connections
-            and websocket in self.active_connections[chat_id]
-        ):
-            self.active_connections[chat_id].remove(websocket)
-            if not self.active_connections[chat_id]:
-                del self.active_connections[chat_id]
-
-    async def broadcast(self, chat_id: str, message: dict):
-        if chat_id in self.active_connections:
-            for conn in self.active_connections[chat_id]:
-                try:
-                    await conn.send_json(message)
-                except Exception:
-                    pass
-
-
-manager = ConnectionManager()
 
 
 @router.websocket("/ws/chats/{chat_id}")

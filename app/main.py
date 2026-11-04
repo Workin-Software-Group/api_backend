@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.core.config import settings
 from app.services import alerts
+from app.services.chat_realtime import manager as chat_manager
 from app.routers import (
     auth, users, addresses, providers, categories, services,
     portfolio, requests, proposals, orders, chats, reviews,
@@ -20,6 +21,7 @@ async def lifespan(_: FastAPI):
     vigia = asyncio.create_task(alerts.watch_worker())
     yield
     vigia.cancel()
+    chat_manager.stop()
 
 
 app = FastAPI(
