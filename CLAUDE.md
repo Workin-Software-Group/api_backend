@@ -23,9 +23,17 @@ alembic upgrade head
 alembic downgrade -1
 alembic current
 
-# Inside a running container
-docker compose exec api alembic upgrade head
-docker compose exec api bash
+# Inside the dev container (docker-compose.dev.yml mounts the code)
+docker compose -f docker-compose.dev.yml exec api alembic upgrade head
+docker compose -f docker-compose.dev.yml exec api bash
+
+# Production server (~/app, service `backend`, own compose file). The image has no
+# alembic/versions (.dockerignore), so `exec ... alembic` fails with "Can't locate revision".
+docker compose run --rm --no-deps -v "$PWD/backend/alembic/versions:/app/alembic/versions:ro" backend alembic upgrade head
+
+# Production deploy: --build or the containers keep the old code; restart nginx or it keeps
+# the old backend IP (which may now belong to ai-service)
+docker compose up -d --build --force-recreate backend worker beat && docker compose restart nginx
 ```
 
 API docs at `http://localhost:8000/docs` when running.
