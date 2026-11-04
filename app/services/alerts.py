@@ -1,0 +1,208 @@
+"""Alertas operacionais por e-mail (ALERT_EMAILS).
+
+Saúde do worker: o beat agenda `worker_heartbeat` a cada minuto e o worker grava no Redis a hora e a
+impressão digital do próprio código. A vigia roda na API, porque um worker parado não avisa da própria
+queda: sem batimento = worker ou beat parados; impressão digital diferente = worker com código antigo.
+
+Cada alerta repete no máximo a cada `repetir_em` segundos (trava no Redis), então os dois processos
+da API e as rodadas seguidas da tarefa não duplicam e-mail.
+"""
+import asyncio
+import hashlib
+import json
+import logging
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Optional
+
+import redis
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.core.email.service import send_ops_alert
+from app.models.models import LogAtividade, OrdemServico, Payment, PaymentStatus, Transacao
+
+logger = logging.getLogger(__name__)
+
+HEARTBEAT_KEY = "monitor:worker:heartbeat"
+HEARTBEAT_TTL_SECONDS = 300
+_EM_ALERTA_KEY = "monitor:worker:em_alerta"
+
+WATCHDOG_INTERVAL_SECONDS = 120
+# Duas leituras seguidas com problema: um deploy recria os containers e não deve gerar alerta.
+WATCHDOG_FAILURES_TO_ALERT = 2
+WORKER_REPEAT_SECONDS = 3600
+PAYMENT_REPEAT_SECONDS = 86400
+
+# Falha do estorno automático de Pix duplicado: dá tempo de a reconciliação tentar de novo.
+UNCAPTURED_GRACE_MINUTES = 30
+
+_ACOES_PAGAMENTO = {
+    "PAGAMENTO_DIVERGENTE": "Resposta do Mercado Pago não bate com a cobrança (id, referência ou valor)",
+    "PAGAMENTO_ESTORNADO_EXTERNAMENTE": "Estorno ou contestação feito fora da plataforma, com valor ainda retido",
+}
+
+# Arquivos que precisam estar na mesma versão na API e no worker.
+_CODE_FILES = ("worker/tasks.py", "services/payment.py", "services/escrow.py", "integrations/mercadopago/client.py")
+_APP_DIR = Path(__file__).resolve().parent.parent
+
+_redis_client: Optional[redis.Redis] = None
+_enviados_sem_redis: dict[str, float] = {}
+
+
+def _redis() -> redis.Redis:
+    # Cliente síncrono: o worker roda cada tarefa em um event loop novo, e as chamadas são instantâneas.
+    global _redis_client
+    if _redis_client is None:
+        _redis_client = redis.Redis.from_url(settings.REDIS_URL, decode_responses=True, socket_timeout=5)
+    return _redis_client
+
+
+def code_fingerprint() -> str:
+    digest = hashlib.sha256()
+    for relative in _CODE_FILES:
+        digest.update((_APP_DIR / relative).read_bytes())
+    return digest.hexdigest()[:12]
+
+
+def record_heartbeat() -> None:
+    payload = json.dumps({"ts": int(time.time()), "fingerprint": code_fingerprint()})
+    _redis().set(HEARTBEAT_KEY, payload, ex=HEARTBEAT_TTL_SECONDS)
+
+
+def worker_problem() -> Optional[str]:
+    """Descreve o que há de errado com worker/beat, ou None se estiver tudo certo."""
+    try:
+        raw = _redis().get(HEARTBEAT_KEY)
+    except redis.RedisError:
+        return "O Redis não responde: a fila de tarefas está parada."
+    if raw is None:
+        return (
+            "O worker ou o beat pararam: nenhum batimento nos últimos "
+            f"{HEARTBEAT_TTL_SECONDS // 60} minutos. Pix pago não está sendo confirmado pelo webhook."
+        )
+    if json.loads(raw).get("fingerprint") != code_fingerprint():
+        return (
+            "O worker está rodando uma versão de código diferente da API. "
+            "Reconstrua os containers: docker compose up -d --build --force-recreate backend worker beat"
+        )
+    return None
+
+
+def _claim(chave: str, repetir_em: int) -> bool:
+    """True se este alerta ainda não foi enviado dentro da janela."""
+    try:
+        return bool(_redis().set(f"monitor:alerta:{chave}", "1", nx=True, ex=repetir_em))
+    except redis.RedisError:
+        # Sem Redis ainda precisamos avisar; cada processo controla a própria janela.
+        agora = time.time()
+        if agora - _enviados_sem_redis.get(chave, 0) < repetir_em:
+            return False
+        _enviados_sem_redis[chave] = agora
+        return True
+
+
+def _release(chave: str) -> None:
+    try:
+        _redis().delete(f"monitor:alerta:{chave}")
+    except redis.RedisError:
+        pass
+    _enviados_sem_redis.pop(chave, None)
+
+
+async def send_alert(assunto: str, linhas: list[str]) -> bool:
+    destinatarios = settings.alert_recipients
+    if not destinatarios:
+        logger.error("Alerta sem destinatário (configure ALERT_EMAILS): %s | %s", assunto, linhas)
+        return False
+    enviados = [await send_ops_alert(to, assunto, linhas) for to in destinatarios]
+    return any(enviados)
+
+
+async def check_worker_once(falhas_seguidas: int) -> int:
+    """Uma rodada da vigia. Recebe e devolve quantas leituras seguidas tiveram problema."""
+    problema = await asyncio.to_thread(worker_problem)
+    if problema is None:
+        try:
+            voltou = await asyncio.to_thread(_redis().delete, _EM_ALERTA_KEY)
+        except redis.RedisError:
+            voltou = 0
+        if voltou:
+            _release("worker")
+            await send_alert("Workin: worker voltou ao normal", ["O worker e o beat estão funcionando de novo."])
+        return 0
+
+    falhas_seguidas += 1
+    logger.warning("Vigia do worker: %s", problema)
+    if falhas_seguidas >= WATCHDOG_FAILURES_TO_ALERT and _claim("worker", WORKER_REPEAT_SECONDS):
+        try:
+            await asyncio.to_thread(_redis().set, _EM_ALERTA_KEY, "1")
+        except redis.RedisError:
+            pass
+        await send_alert("Workin: problema no worker de pagamentos", [problema])
+    return falhas_seguidas
+
+
+async def watch_worker() -> None:
+    """Laço da vigia, iniciado pela API. Nunca deixa uma falha derrubar o processo."""
+    falhas = 0
+    while True:
+        await asyncio.sleep(WATCHDOG_INTERVAL_SECONDS)
+        try:
+            falhas = await check_worker_once(falhas)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Vigia do worker falhou nesta rodada")
+
+
+async def payment_problems(db: AsyncSession, agora: datetime) -> list[tuple[str, str]]:
+    """(chave de repetição, descrição) de cada problema de pagamento que precisa de uma pessoa."""
+    problemas: list[tuple[str, str]] = []
+
+    logs = await db.execute(
+        select(LogAtividade).where(
+            LogAtividade.acao.in_(list(_ACOES_PAGAMENTO)),
+            LogAtividade.criado_em >= agora - timedelta(days=1),
+        )
+    )
+    for log in logs.scalars().all():
+        problemas.append((f"{log.acao}:{log.entidade_id}", f"{_ACOES_PAGAMENTO[log.acao]}. Cobrança {log.entidade_id}."))
+
+    limite = agora - timedelta(minutes=UNCAPTURED_GRACE_MINUTES)
+    sem_estorno = await db.execute(
+        select(Payment.id, OrdemServico.codigo_os)
+        .join(OrdemServico, OrdemServico.id == Payment.order_id)
+        .where(
+            Payment.status == PaymentStatus.APPROVED,
+            Payment.capturado.is_(False),
+            Payment.aprovado_em <= limite,
+        )
+    )
+    for payment_id, codigo_os in sem_estorno.all():
+        problemas.append((
+            f"sem_estorno:{payment_id}",
+            f"Pix duplicado da {codigo_os} ainda não foi estornado automaticamente. Cobrança {payment_id}.",
+        ))
+
+    reembolsos = await db.execute(
+        select(Transacao.id, OrdemServico.codigo_os)
+        .join(OrdemServico, OrdemServico.id == Transacao.ordem_servico_id)
+        .where(Transacao.tipo == "REEMBOLSO", Transacao.status == "PENDENTE")
+    )
+    for transacao_id, codigo_os in reembolsos.all():
+        problemas.append((
+            f"reembolso_pendente:{transacao_id}",
+            f"Reembolso da {codigo_os} aguarda ação manual no gateway. Transação {transacao_id}.",
+        ))
+    return problemas
+
+
+async def report_payment_problems(db: AsyncSession, agora: datetime) -> int:
+    """Envia um único e-mail com os problemas novos. Retorna quantos foram informados."""
+    novos = [texto for chave, texto in await payment_problems(db, agora) if _claim(chave, PAYMENT_REPEAT_SECONDS)]
+    if novos:
+        await send_alert("Workin: pagamentos precisam de atenção", novos)
+    return len(novos)

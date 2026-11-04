@@ -23,6 +23,14 @@ celery_app.conf.update(
     broker_connection_retry_on_startup=True,
     broker_transport_options={"visibility_timeout": 3600},
     beat_schedule={
+        "batimento-do-worker": {
+            "task": "app.worker.tasks.worker_heartbeat",
+            "schedule": 60.0,
+        },
+        "alertar-problemas-de-pagamento": {
+            "task": "app.worker.tasks.alert_payment_problems",
+            "schedule": 600.0,
+        },
         "reconciliar-pagamentos": {
             "task": "app.worker.tasks.reconcile_payments",
             "schedule": 300.0,

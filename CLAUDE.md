@@ -23,9 +23,17 @@ alembic upgrade head
 alembic downgrade -1
 alembic current
 
-# Inside a running container
-docker compose exec api alembic upgrade head
-docker compose exec api bash
+# Inside the dev container (docker-compose.dev.yml mounts the code)
+docker compose -f docker-compose.dev.yml exec api alembic upgrade head
+docker compose -f docker-compose.dev.yml exec api bash
+
+# Production server (~/app, service `backend`, own compose file). The image has no
+# alembic/versions (.dockerignore), so `exec ... alembic` fails with "Can't locate revision".
+docker compose run --rm --no-deps -v "$PWD/backend/alembic/versions:/app/alembic/versions:ro" backend alembic upgrade head
+
+# Production deploy: --build or the containers keep the old code; restart nginx or it keeps
+# the old backend IP (which may now belong to ai-service)
+docker compose up -d --build --force-recreate backend worker beat && docker compose restart nginx
 ```
 
 API docs at `http://localhost:8000/docs` when running.
@@ -46,7 +54,8 @@ API docs at `http://localhost:8000/docs` when running.
 - `app/services/payment.py` — Pix via Mercado Pago (Orders API `/v1/orders`; `Payment.mp_order_id` = ORD..., `mp_payment_id` = the PAY... transaction inside it): create/reuse a charge per OS, apply gateway state (always fetched from the MP API, never trusted from the webhook body), capture into escrow, refund duplicates. Read its module docstring for the idempotency guarantees and the lock order (OS first, then payment).
 - `app/integrations/mercadopago/` — `client.py` (sync httpx client for `/v1/orders` plus `parse_order` → `OrderState`; call via `run_in_threadpool`; raises `MercadoPagoError` with `.retryable`) and `signature.py` (webhook `x-signature` HMAC + timestamp window).
 - `app/services/escrow.py` — custody: `hold_payment` on capture, `settle_order` to release/refund/split, `release_to_provider` for approval and auto-release.
-- `app/worker/` — Celery (broker = Redis): `process_mercadopago_order` (webhook, topic `order`), `reconcile_payments` (every 5 min: confirm paid, expire, refund duplicates), `remind_and_expire_unpaid_orders` (every 15 min: reminds the client `PAYMENT_REMINDER_HOURS` before the scheduled date, cancels the OS when the date arrives unpaid) and `auto_release_orders` (every 30 min). Run `celery -A app.worker.celery_app worker` and a single `beat`; tasks use a NullPool engine (`app/worker/db.py`).
+- `app/services/alerts.py` — ops alerts by e-mail to `ALERT_EMAILS`: a watchdog in the API checks the worker heartbeat in Redis (missing = worker/beat down, different code fingerprint = stale worker image); `/health/worker` exposes the same check to external monitors.
+- `app/worker/` — Celery (broker = Redis): `process_mercadopago_order` (webhook, topic `order`), `reconcile_payments` (every 5 min: confirm paid, expire, refund duplicates), `remind_and_expire_unpaid_orders` (every 15 min: reminds the client `PAYMENT_REMINDER_HOURS` before the scheduled date, cancels the OS when the date arrives unpaid) `auto_release_orders` (every 30 min), `worker_heartbeat` (every minute) and `alert_payment_problems` (every 10 min). Run `celery -A app.worker.celery_app worker` and a single `beat`; tasks use a NullPool engine (`app/worker/db.py`).
 
 ### API response contract
 

@@ -29,7 +29,7 @@ automaticamente no sandbox) e estorno parcial e total com idempotência.
 ## 3. Homologação ponta a ponta (servidor de homologação com HTTPS)
 
 - [ ] `.env`: credenciais de teste, `MERCADOPAGO_WEBHOOK_SECRET`, `BACKEND_URL=https://…`, `ENVIRONMENT=staging`.
-- [ ] `docker compose up -d --build` (sobe `api`, `worker`, `beat`) e `docker compose exec api alembic upgrade head`.
+- [ ] Subir os containers e rodar as migrations como no passo 5 (seção "Deploy no servidor").
 - [ ] No painel, **Simular notificação** do webhook: a API deve responder 200 e registrar em `webhook_events`.
       Uma notificação com assinatura errada deve receber 401.
 - [ ] No app (build apontando para a homologação): aceitar uma proposta, o prestador agendar a data,
@@ -53,10 +53,29 @@ automaticamente no sandbox) e estorno parcial e total com idempotência.
       `ENVIRONMENT=production`, `MERCADOPAGO_ACCESS_TOKEN` / `MERCADOPAGO_PUBLIC_KEY` de produção,
       `MERCADOPAGO_WEBHOOK_SECRET`, `BACKEND_URL=https://api.appworkin.com.br`,
       `PAYMENT_SIMULATION_ENABLED=false`; remover `PLATFORM_FEE_PERCENT`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`.
-- [ ] Deploy: `docker compose up -d --build` e `docker compose exec api alembic upgrade head`
-      (a migration da Fase 0 roda de novo sem efeito; a `d6a1f3c8e2b7` cria as travas de idempotência).
+- [ ] Deploy: seguir a seção "Deploy no servidor" abaixo.
 - [ ] Publicar o app com a tela de Pix.
 - [ ] Primeiro pagamento real de valor baixo (ex.: OS de R$ 1,00) do começo ao fim: Pix pago, OS confirmada,
       aprovação, crédito na carteira do prestador; depois um cancelamento com estorno.
 - [ ] Acompanhar `payments` com `status = 'APPROVED' AND NOT capturado` (deve ficar sempre vazio
       ou ir para `REFUNDED` sozinho) e `logs_atividade` com `acao IN ('PAGAMENTO_DIVERGENTE', 'PAGAMENTO_ESTORNADO_EXTERNAMENTE')`.
+
+## Deploy no servidor
+
+Em `~/app`, depois de atualizar o código (`git pull origin main` em `~/app/backend`):
+
+```bash
+docker compose up -d --build --force-recreate backend worker beat && docker compose restart nginx
+```
+
+- `--build` é obrigatório: sem ele os containers sobem com o código antigo. `backend`, `worker` e `beat`
+  precisam estar sempre na mesma versão.
+- `restart nginx`: o `backend` recriado ganha outro IP, e o Nginx continuaria usando o antigo (que pode
+  passar a ser o do `ai-service`, derrubando a API).
+
+Migrations: a imagem não contém `alembic/versions/` (está no `.dockerignore`), então
+`docker compose exec backend alembic upgrade head` falha com "Can't locate revision". Rode com a pasta montada:
+
+```bash
+docker compose run --rm --no-deps -v "$PWD/backend/alembic/versions:/app/alembic/versions:ro" backend alembic upgrade head
+```
