@@ -10,7 +10,7 @@ from app.core.datas import horario_br
 from app.core.responses import AppError
 from app.integrations.mercadopago.client import MercadoPagoError
 from app.models.models import Disputa, OrdemServico, Payment, PaymentStatus
-from app.services import escrow
+from app.services import alerts, escrow
 from app.services import payment as payment_service
 from app.services.notifications import notify, prestador_usuario_id
 from app.worker.celery_app import celery_app
@@ -221,3 +221,20 @@ async def _remind_and_expire() -> int:
 def remind_and_expire_unpaid_orders():
     """Lembra o cliente de pagar antes da data agendada e cancela a OS se a data chegar sem pagamento."""
     return asyncio.run(_remind_and_expire())
+
+
+@celery_app.task
+def worker_heartbeat():
+    """Prova de vida: só roda se o beat agendou e o worker executou. A vigia fica na API."""
+    alerts.record_heartbeat()
+
+
+async def _alert_payment_problems() -> int:
+    async with WorkerSession() as db:
+        return await alerts.report_payment_problems(db, datetime.utcnow())
+
+
+@celery_app.task
+def alert_payment_problems():
+    """Avisa por e-mail sobre divergências, estornos por fora e reembolsos que precisam de uma pessoa."""
+    return asyncio.run(_alert_payment_problems())

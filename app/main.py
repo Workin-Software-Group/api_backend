@@ -1,8 +1,12 @@
+import asyncio
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.core.config import settings
+from app.services import alerts
 from app.routers import (
     auth, users, addresses, providers, categories, services,
     portfolio, requests, proposals, orders, chats, reviews,
@@ -11,7 +15,15 @@ from app.routers import (
     locations,
 )
 
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    vigia = asyncio.create_task(alerts.watch_worker())
+    yield
+    vigia.cancel()
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="Workin API",
     version="1.0.0",
     description="API da plataforma Workin de serviços",
@@ -81,4 +93,13 @@ app.include_router(locations.router, prefix="/api/v1/locations", tags=["Localida
 
 @app.get("/health", tags=["Health"])
 async def health_check():
+    return {"status": "ok"}
+
+
+@app.get("/health/worker", tags=["Health"])
+async def worker_health_check():
+    """Para monitor externo. Separada de /health para o container da API não depender do worker."""
+    problema = await asyncio.to_thread(alerts.worker_problem)
+    if problema:
+        return JSONResponse(status_code=503, content={"status": "error"})
     return {"status": "ok"}

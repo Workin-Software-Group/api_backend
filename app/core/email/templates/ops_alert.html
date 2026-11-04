@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block content %}
+<h2 style="font-size:20px;font-weight:800;margin:0 0 8px 0;">{{ assunto }}</h2>
+<p style="color:#666;font-size:13px;margin:0 0 16px 0;">{{ quando }}</p>
+{% for linha in linhas %}
+<div style="background:#fff5f5;border:1px solid #ffd6d6;border-radius:12px;padding:14px;margin:0 0 8px 0;">
+  <p style="color:#a33;font-size:14px;margin:0;line-height:1.5;">{{ linha }}</p>
+</div>
+{% endfor %}
+{% endblock %}
