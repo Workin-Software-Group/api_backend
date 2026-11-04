@@ -533,8 +533,8 @@ class Payment(Base):
     expira_em = Column(DateTime)
     aprovado_em = Column(DateTime)
     raw_webhook_payload = Column(String, nullable=True)  # legado
-    created_at = Column(DateTime, server_default="now()")
-    updated_at = Column(DateTime, server_default="now()", onupdate=func.now())
+    created_at = Column(DateTime, server_default=func.now())
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
 
 class WebhookEvent(Base):
