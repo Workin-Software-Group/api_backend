@@ -1,32 +1,17 @@
-from pydantic import BaseModel
-from typing import Optional
+from pydantic import BaseModel, Field
 from enum import Enum
 
 
-class TipoConta(str, Enum):
-    CORRENTE = "CORRENTE"
-    POUPANCA = "POUPANCA"
-    PIX = "PIX"
+class TipoChavePix(str, Enum):
+    CPF = "CPF"
+    CNPJ = "CNPJ"
+    EMAIL = "EMAIL"
+    CELULAR = "CELULAR"
+    ALEATORIA = "ALEATORIA"
 
 
 class BankAccountCreate(BaseModel):
-    banco: str
-    agencia: str
-    conta: str
-    digito: Optional[str] = None
-    tipo_conta: TipoConta
-    chave_pix: Optional[str] = None
-    titular: str
-    cpf_cnpj: str
-    is_principal: Optional[bool] = False
-
-
-class BankAccountResponse(BaseModel):
-    id: str
-    banco: str
-    agencia: str
-    conta: str
-    tipo_conta: str
-    titular: str
-    is_principal: bool
-    is_verificada: bool
+    tipo_chave: TipoChavePix
+    chave: str = Field(min_length=1, max_length=140)
+    titular: str = Field(min_length=3, max_length=255)
+    cpf_cnpj: str = Field(min_length=11, max_length=20)

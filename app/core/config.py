@@ -87,6 +87,10 @@ class Settings(BaseSettings):
     MIN_WITHDRAWAL_AMOUNT: float = 20.0
     MAX_WITHDRAWAL_AMOUNT: float = 50000.0
     DAILY_WITHDRAWAL_LIMIT: float = 100000.0
+    # Prazo informado ao prestador para o saque, que hoje é pago manualmente.
+    WITHDRAWAL_SLA_BUSINESS_DAYS: int = 2
+    # Carência para sacar depois de trocar a chave Pix.
+    PIX_KEY_HOLD_HOURS: int = 24
 
     model_config = {"env_file": ".env", "env_file_encoding": "utf-8", "extra": "ignore"}
 
