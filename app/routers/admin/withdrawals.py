@@ -4,6 +4,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
 from app.core.dependencies import get_current_admin
@@ -22,6 +23,9 @@ router = APIRouter()
 
 PENDENTES = ("SOLICITADO", "EM_PROCESSAMENTO")
 
+# Quem atende a fila precisa ver para quem e para onde pagar sem abrir saque por saque.
+_COM_DESTINO = (selectinload(Saque.usuario), selectinload(Saque.conta_bancaria))
+
 
 def _conta_dict(c: Optional[ContaBancaria]) -> Optional[dict]:
     if not c:
@@ -34,6 +38,7 @@ def _conta_dict(c: Optional[ContaBancaria]) -> Optional[dict]:
         "digito": c.digito,
         "tipo_conta": c.tipo_conta,
         "chave_pix": c.chave_pix,
+        "tipo_chave_pix": c.tipo_chave_pix,
         "titular": c.titular,
         "cpf_cnpj": c.cpf_cnpj,
         "is_verificada": c.is_verificada,
@@ -58,6 +63,15 @@ def _saque_dict(s: Saque, conta: Optional[ContaBancaria] = None) -> dict:
     return data
 
 
+def _saque_com_destino(s: Saque) -> dict:
+    """Exige o saque carregado com `_COM_DESTINO`. A conta vem como null em saque sem conta vinculada."""
+    return {
+        **_saque_dict(s),
+        "usuario_nome": s.usuario.nome if s.usuario else None,
+        "conta_bancaria": _conta_dict(s.conta_bancaria),
+    }
+
+
 async def _lock_saque(db: AsyncSession, withdrawal_id: str) -> Optional[Saque]:
     result = await db.execute(select(Saque).where(Saque.id == withdrawal_id).with_for_update())
     return result.scalar_one_or_none()
@@ -76,10 +90,10 @@ async def list_pending_withdrawals(
     admin: Usuario = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    query = select(Saque).where(Saque.status.in_(PENDENTES))
+    query = select(Saque).options(*_COM_DESTINO).where(Saque.status.in_(PENDENTES))
     # Fila: mais antigos primeiro.
     page, meta = await paginate(db, query, Saque.solicitado_em, limit, cursor, ascending=True)
-    return success_response([_saque_dict(s) for s in page], meta=meta)
+    return success_response([_saque_com_destino(s) for s in page], meta=meta)
 
 
 @router.get("/withdrawals")
@@ -91,13 +105,13 @@ async def list_withdrawals(
     admin: Usuario = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    query = select(Saque)
+    query = select(Saque).options(*_COM_DESTINO)
     if status:
         query = query.where(Saque.status == status)
     if usuario_id:
         query = query.where(Saque.usuario_id == usuario_id)
     page, meta = await paginate(db, query, Saque.solicitado_em, limit, cursor)
-    return success_response([_saque_dict(s) for s in page], meta=meta)
+    return success_response([_saque_com_destino(s) for s in page], meta=meta)
 
 
 @router.get("/withdrawals/{withdrawal_id}")
@@ -106,10 +120,11 @@ async def get_withdrawal(
     admin: Usuario = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    saque = (await db.execute(select(Saque).where(Saque.id == withdrawal_id))).scalar_one_or_none()
+    result = await db.execute(select(Saque).options(*_COM_DESTINO).where(Saque.id == withdrawal_id))
+    saque = result.scalar_one_or_none()
     if not saque:
         return error_response("NOT_FOUND", "Saque não encontrado", status_code=404)
-    return success_response(_saque_dict(saque, await _conta(db, saque.conta_bancaria_id)))
+    return success_response(_saque_com_destino(saque))
 
 
 @router.patch("/withdrawals/{withdrawal_id}/approve")
