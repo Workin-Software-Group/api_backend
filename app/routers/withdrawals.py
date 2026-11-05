@@ -1,15 +1,18 @@
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
+from sqlalchemy.orm import selectinload
 from typing import Optional
 from datetime import datetime, timedelta, timezone
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.core.config import settings
+from app.core.datas import horario_br
 from app.models.models import Usuario, Carteira, MovimentoCarteira, ContaBancaria, Saque
 from app.schemas.withdrawals import WithdrawalCreate
 from app.core.responses import success_response, error_response
 from app.services.escrow import to_money
+from app.services.pix_keys import mask_key
 
 router = APIRouter()
 
@@ -17,13 +20,21 @@ router = APIRouter()
 DUPLICATE_WINDOW = timedelta(seconds=60)
 
 
-def _saque_to_dict(s: Saque) -> dict:
+def _destino(conta: Optional[ContaBancaria]) -> Optional[str]:
+    if conta is None or not conta.tipo_chave_pix:
+        return None
+    return mask_key(conta.tipo_chave_pix, conta.chave_pix)
+
+
+def _saque_to_dict(s: Saque, conta: Optional[ContaBancaria] = None) -> dict:
     return {
         "id": s.id,
         "valor": float(s.valor) if s.valor else None,
         "status": s.status,
         "conta_bancaria_id": s.conta_bancaria_id,
         "codigo_transferencia": s.codigo_transferencia,
+        "motivo_falha": s.motivo_falha,
+        "destino": _destino(conta),
         "solicitado_em": s.solicitado_em.isoformat() if s.solicitado_em else None,
         "processado_em": s.processado_em.isoformat() if s.processado_em else None,
     }
@@ -85,6 +96,7 @@ async def create_withdrawal(
         select(ContaBancaria).where(
             ContaBancaria.id == body.conta_bancaria_id,
             ContaBancaria.usuario_id == current_user.id,
+            ContaBancaria.removida_em.is_(None),
         )
     )
     account = account_result.scalar_one_or_none()
@@ -95,6 +107,13 @@ async def create_withdrawal(
             "BANK_ACCOUNT_BLOCKED",
             "Esta conta bancária está bloqueada para saques. Fale com o suporte.",
             field="conta_bancaria_id",
+            status_code=403,
+        )
+
+    if account.liberada_em and account.liberada_em > datetime.utcnow():
+        return error_response(
+            "PIX_KEY_ON_HOLD",
+            f"Sua chave Pix foi alterada há pouco. Por segurança, o saque libera em {horario_br(account.liberada_em)}.",
             status_code=403,
         )
 
@@ -124,7 +143,7 @@ async def create_withdrawal(
         tipo="SAQUE",
         valor=-valor,
         saldo_apos=novo_saldo,
-        descricao=f"Saque para conta {account.banco} ag {account.agencia}",
+        descricao="Saque via Pix",
     )
     db.add(movimento)
 
@@ -137,7 +156,7 @@ async def create_withdrawal(
     db.add(saque)
     await db.commit()
     await db.refresh(saque)
-    return success_response(_saque_to_dict(saque), status_code=201)
+    return success_response(_saque_to_dict(saque, account), status_code=201)
 
 
 @router.get("")
@@ -147,7 +166,7 @@ async def list_withdrawals(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    query = select(Saque).where(Saque.usuario_id == current_user.id)
+    query = select(Saque).where(Saque.usuario_id == current_user.id).options(selectinload(Saque.conta_bancaria))
     if cursor:
         query = query.where(Saque.solicitado_em < cursor)
     query = query.order_by(Saque.solicitado_em.desc()).limit(limit + 1)
@@ -159,7 +178,7 @@ async def list_withdrawals(
     next_cursor = page[-1].solicitado_em.isoformat() if has_more and page else None
 
     return success_response(
-        [_saque_to_dict(s) for s in page],
+        [_saque_to_dict(s, s.conta_bancaria) for s in page],
         meta={"has_more": has_more, "next_cursor": next_cursor},
     )
 
@@ -171,9 +190,11 @@ async def get_withdrawal(
     db: AsyncSession = Depends(get_db),
 ):
     result = await db.execute(
-        select(Saque).where(Saque.id == withdrawal_id, Saque.usuario_id == current_user.id)
+        select(Saque)
+        .where(Saque.id == withdrawal_id, Saque.usuario_id == current_user.id)
+        .options(selectinload(Saque.conta_bancaria))
     )
     saque = result.scalar_one_or_none()
     if not saque:
         return error_response("NOT_FOUND", "Saque não encontrado", status_code=404)
-    return success_response(_saque_to_dict(saque))
+    return success_response(_saque_to_dict(saque, saque.conta_bancaria))

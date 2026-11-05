@@ -14,6 +14,20 @@ def cpf_valido(cpf: str) -> bool:
     return int(cpf[9]) == d1 and int(cpf[10]) == _digito(cpf[:9] + str(d1))
 
 
+def _digito_cnpj(base: str) -> int:
+    pesos = [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2][13 - len(base):]
+    resto = sum(int(c) * p for c, p in zip(base, pesos)) % 11
+    return 0 if resto < 2 else 11 - resto
+
+
+def cnpj_valido(cnpj: str) -> bool:
+    """Espera só dígitos ASCII (sem máscara). Não aceita sequências repetidas."""
+    if len(cnpj) != 14 or not (cnpj.isascii() and cnpj.isdigit()) or cnpj == cnpj[0] * 14:
+        return False
+    d1 = _digito_cnpj(cnpj[:12])
+    return int(cnpj[12]) == d1 and int(cnpj[13]) == _digito_cnpj(cnpj[:12] + str(d1))
+
+
 def validar_cpf(cpf: str) -> None:
     from app.core.responses import AppError  # import tardio: o validador puro não depende do FastAPI
 
