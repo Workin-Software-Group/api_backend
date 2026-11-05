@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 import logging
 
 logger = logging.getLogger(__name__)
@@ -19,6 +19,7 @@ from app.schemas.auth import (
 from app.core.responses import success_response, error_response
 from app.core.email import send_password_reset, send_verification_email
 from app.core.validators import validar_cpf
+from app.services import login_limit
 from jose import JWTError
 import hmac
 import secrets
@@ -83,12 +84,24 @@ async def register(body: RegisterRequest, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/login")
-async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
+async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
+    # O Nginx sobrescreve X-Real-IP; sem ele a conexão viria sempre do próprio Nginx.
+    ip = request.headers.get("x-real-ip") or (request.client.host if request.client else None)
+    if await login_limit.is_blocked(body.email, ip):
+        return error_response(
+            "TOO_MANY_ATTEMPTS",
+            f"Muitas tentativas. Aguarde {settings.LOGIN_LOCK_MINUTES} minutos ou redefina sua senha.",
+            status_code=429,
+        )
+
     result = await db.execute(select(Usuario).where(Usuario.email == body.email))
     user = result.scalar_one_or_none()
 
     if not user or not verify_password(body.senha, user.senha_hash):
+        await login_limit.register_failure(body.email, ip)
         return error_response("INVALID_CREDENTIALS", "E-mail ou senha inválidos", status_code=401)
+
+    await login_limit.clear_account(body.email)
 
     if not user.is_ativo:
         return error_response("ACCOUNT_INACTIVE", "Conta inativa", status_code=403)

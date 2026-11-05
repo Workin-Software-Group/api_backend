@@ -3,6 +3,9 @@ from pydantic_settings import BaseSettings
 from typing import List, Optional
 
 
+DEFAULT_JWT_SECRET = "change-me-in-production"
+
+
 class Settings(BaseSettings):
     # "production" bloqueia recursos de teste (ex.: simulação de pagamento).
     ENVIRONMENT: str = "development"
@@ -11,10 +14,15 @@ class Settings(BaseSettings):
     REDIS_URL: str = "redis://localhost:6379/0"
     REDIS_PASSWORD: Optional[str] = None
 
-    JWT_SECRET: str = "change-me-in-production"
+    JWT_SECRET: str = DEFAULT_JWT_SECRET
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
     REFRESH_TOKEN_EXPIRE_DAYS: int = 30
+
+    # Tentativas erradas de login antes do bloqueio temporário, por conta e por IP.
+    LOGIN_MAX_ATTEMPTS: int = 5
+    LOGIN_MAX_ATTEMPTS_PER_IP: int = 30
+    LOGIN_LOCK_MINUTES: int = 15
 
     # Taxa paga pelo cliente sobre o valor do serviço; o prestador recebe 100% do valor acordado.
     # A tarifa do Mercado Pago sai desta taxa.
@@ -83,9 +91,11 @@ class Settings(BaseSettings):
     model_config = {"env_file": ".env", "env_file_encoding": "utf-8", "extra": "ignore"}
 
     @model_validator(mode="after")
-    def _bloqueia_simulacao_em_producao(self):
+    def _bloqueia_configuracao_insegura_em_producao(self):
         if self.ENVIRONMENT == "production" and self.PAYMENT_SIMULATION_ENABLED:
             raise ValueError("PAYMENT_SIMULATION_ENABLED não pode ser usado com ENVIRONMENT=production")
+        if self.ENVIRONMENT == "production" and self.JWT_SECRET == DEFAULT_JWT_SECRET:
+            raise ValueError("Defina um JWT_SECRET próprio: com o valor padrão qualquer um forja um login")
         return self
 
     @property

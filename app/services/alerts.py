@@ -8,6 +8,7 @@ Cada alerta repete no máximo a cada `repetir_em` segundos (trava no Redis), ent
 da API e as rodadas seguidas da tarefa não duplicam e-mail.
 """
 import asyncio
+import functools
 import hashlib
 import json
 import logging
@@ -17,12 +18,12 @@ from pathlib import Path
 from typing import Optional
 
 import redis
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.email.service import send_ops_alert
-from app.models.models import LogAtividade, OrdemServico, Payment, PaymentStatus, Transacao
+from app.models.models import Carteira, LogAtividade, OrdemServico, Payment, PaymentStatus, Transacao
 
 logger = logging.getLogger(__name__)
 
@@ -44,8 +45,6 @@ _ACOES_PAGAMENTO = {
     "PAGAMENTO_ESTORNADO_EXTERNAMENTE": "Estorno ou contestação feito fora da plataforma, com valor ainda retido",
 }
 
-# Arquivos que precisam estar na mesma versão na API e no worker.
-_CODE_FILES = ("worker/tasks.py", "services/payment.py", "services/escrow.py", "integrations/mercadopago/client.py")
 _APP_DIR = Path(__file__).resolve().parent.parent
 
 _redis_client: Optional[redis.Redis] = None
@@ -60,10 +59,12 @@ def _redis() -> redis.Redis:
     return _redis_client
 
 
+@functools.cache
 def code_fingerprint() -> str:
+    """Impressão digital de todo o código do backend: API e worker precisam ter a mesma."""
     digest = hashlib.sha256()
-    for relative in _CODE_FILES:
-        digest.update((_APP_DIR / relative).read_bytes())
+    for path in sorted(_APP_DIR.rglob("*.py")):
+        digest.update(path.read_bytes())
     return digest.hexdigest()[:12]
 
 
@@ -196,6 +197,22 @@ async def payment_problems(db: AsyncSession, agora: datetime) -> list[tuple[str,
         problemas.append((
             f"reembolso_pendente:{transacao_id}",
             f"Reembolso da {codigo_os} aguarda ação manual no gateway. Transação {transacao_id}.",
+        ))
+
+    # Numa consulta só, para os dois valores virem do mesmo instante.
+    conferencia = await db.execute(
+        select(
+            select(func.coalesce(func.sum(Carteira.saldo_bloqueado), 0)).scalar_subquery(),
+            select(func.coalesce(func.sum(Transacao.valor_prestador), 0))
+            .where(Transacao.tipo == "PAGAMENTO", Transacao.status == "RETIDO")
+            .scalar_subquery(),
+        )
+    )
+    bloqueado, retido = conferencia.one()
+    if bloqueado != retido:
+        problemas.append((
+            "conciliacao",
+            f"Conferência financeira não fecha: R$ {bloqueado} bloqueados nas carteiras e R$ {retido} retidos nas transações.",
         ))
     return problemas
 

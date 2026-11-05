@@ -7,7 +7,7 @@ from sqlalchemy.orm import selectinload
 from typing import Optional
 from datetime import datetime, timezone
 from app.core.database import get_db, AsyncSessionLocal
-from app.core.dependencies import get_current_user
+from app.core.dependencies import get_current_user, is_session_revoked, is_token_blacklisted
 from app.core.security import decode_token
 from app.models.models import Usuario, Prestador, OrdemServico, Chat, Mensagem, Notificacao, LogAtividade
 from app.schemas.chats import SendMessageRequest
@@ -312,8 +312,21 @@ async def mark_as_read(
     return success_response({"message": "Mensagens marcadas como lidas"})
 
 
+def _ws_token(websocket: WebSocket, query_token: Optional[str]) -> Optional[str]:
+    # Cabeçalho é o caminho certo: token na URL vai parar nos logs. A URL fica para versões antigas do app.
+    header = websocket.headers.get("authorization", "")
+    return header[7:] if header.lower().startswith("bearer ") else query_token
+
+
+async def _ws_session_allowed(db: AsyncSession, token: str, user_id: str, issued_at: Optional[int]) -> bool:
+    if await is_token_blacklisted(token) or await is_session_revoked(user_id, issued_at):
+        return False
+    return bool(await db.scalar(select(Usuario.is_ativo).where(Usuario.id == user_id)))
+
+
 @router.websocket("/ws/chats/{chat_id}")
 async def websocket_chat(chat_id: str, websocket: WebSocket, token: str = None):
+    token = _ws_token(websocket, token)
     if not token:
         await websocket.close(code=4001)
         return
@@ -325,6 +338,7 @@ async def websocket_chat(chat_id: str, websocket: WebSocket, token: str = None):
             await websocket.close(code=4001)
             return
         user_id = payload.get("sub")
+        issued_at = payload.get("iat")
     except JWTError:
         await websocket.close(code=4001)
         return
@@ -332,7 +346,7 @@ async def websocket_chat(chat_id: str, websocket: WebSocket, token: str = None):
     async with AsyncSessionLocal() as db:
         user_result = await db.execute(select(Usuario).where(Usuario.id == user_id))
         user = user_result.scalar_one_or_none()
-        if not user:
+        if not user or not await _ws_session_allowed(db, token, user_id, issued_at):
             await websocket.close(code=4003)
             return
 
@@ -351,6 +365,13 @@ async def websocket_chat(chat_id: str, websocket: WebSocket, token: str = None):
                 text = msg_data.get("mensagem", "")
             except (json.JSONDecodeError, KeyError):
                 continue
+
+            # A conexão pode durar horas: conta bloqueada ou sessão revogada para de enviar na hora.
+            async with AsyncSessionLocal() as db:
+                if not await _ws_session_allowed(db, token, user_id, issued_at):
+                    manager.disconnect(chat_id, websocket)
+                    await websocket.close(code=4003)
+                    return
 
             if not text or _check_fraud(text):
                 if text:

@@ -2,6 +2,7 @@ import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -48,6 +49,14 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
     else:
         error = {"code": "ERROR", "message": str(exc.detail)}
     return JSONResponse(status_code=exc.status_code, content={"error": error}, headers=exc.headers)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    # Mesmo formato padrão do FastAPI, sem ecoar o valor enviado: ele pode ser uma senha ou um NaN,
+    # que não vira JSON e derrubaria a resposta.
+    detail = [{"type": e["type"], "loc": e["loc"], "msg": e["msg"]} for e in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": detail})
 
 
 @app.exception_handler(Exception)
