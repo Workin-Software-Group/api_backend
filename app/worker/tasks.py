@@ -238,3 +238,14 @@ async def _alert_payment_problems() -> int:
 def alert_payment_problems():
     """Avisa por e-mail sobre divergências, estornos por fora e reembolsos que precisam de uma pessoa."""
     return asyncio.run(_alert_payment_problems())
+
+
+async def _alert_pending_withdrawals() -> int:
+    async with WorkerSession() as db:
+        return await alerts.report_pending_withdrawals(db)
+
+
+@celery_app.task
+def alert_pending_withdrawals():
+    """Avisa por e-mail dos saques novos, que dependem da transferência manual da equipe."""
+    return asyncio.run(_alert_pending_withdrawals())

@@ -31,6 +31,10 @@ celery_app.conf.update(
             "task": "app.worker.tasks.alert_payment_problems",
             "schedule": 600.0,
         },
+        "avisar-saques-pendentes": {
+            "task": "app.worker.tasks.alert_pending_withdrawals",
+            "schedule": 300.0,
+        },
         "reconciliar-pagamentos": {
             "task": "app.worker.tasks.reconcile_payments",
             "schedule": 300.0,

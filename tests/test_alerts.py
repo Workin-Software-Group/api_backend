@@ -155,6 +155,66 @@ class ReconciliationAlertTests(PaymentProblemsTests):
         self.assertTrue(any("Conferência financeira" in linha for linha in self.send.await_args.args[1]))
 
 
+class PendingWithdrawalsTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.redis = FakeRedis()
+        self.send = AsyncMock(return_value=True)
+        for p in (patch.object(alerts, "_redis", return_value=self.redis),
+                  patch.object(alerts, "send_alert", self.send)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _db(self, *linhas):
+        db = AsyncMock()
+        db.execute = AsyncMock(return_value=_Rows(rows=list(linhas)))
+        return db
+
+    def _saque(self, id="saque-1", valor="1500.50"):
+        return SimpleNamespace(id=id, valor=Decimal(valor), solicitado_em=datetime(2026, 11, 4, 15, 0))
+
+    async def test_one_email_lists_each_withdrawal_with_masked_key(self):
+        total = await alerts.report_pending_withdrawals(self._db(
+            (self._saque(), "Ana", "CPF", "52998224725"),
+            (self._saque("saque-2", "20.00"), "Bia", "EMAIL", "bia@example.com"),
+        ))
+
+        self.assertEqual(total, 2)
+        self.send.assert_awaited_once()
+        texto = " ".join(self.send.await_args.args[1])
+        self.assertIn("R$ 1500,50 para Ana", texto)
+        self.assertIn("04/11/2026 às 12:00", texto)  # horário de Brasília
+        self.assertIn("saque-2", texto)
+        self.assertIn("2 dias úteis", texto)
+        self.assertNotIn("52998224725", texto)
+        self.assertNotIn("bia@example.com", texto)
+
+    async def test_same_withdrawal_is_not_repeated_on_next_run(self):
+        linha = (self._saque(), "Ana", "CPF", "52998224725")
+        await alerts.report_pending_withdrawals(self._db(linha))
+        total = await alerts.report_pending_withdrawals(self._db(linha))
+
+        self.assertEqual(total, 0)
+        self.send.assert_awaited_once()
+
+    async def test_nothing_pending_sends_nothing(self):
+        self.assertEqual(await alerts.report_pending_withdrawals(self._db()), 0)
+        self.send.assert_not_awaited()
+
+    async def test_failed_send_is_retried_on_next_run(self):
+        linha = (self._saque(), "Ana", "CPF", "52998224725")
+        self.send.return_value = False
+        self.assertEqual(await alerts.report_pending_withdrawals(self._db(linha)), 0)
+
+        self.send.return_value = True
+        self.assertEqual(await alerts.report_pending_withdrawals(self._db(linha)), 1)
+
+    async def test_withdrawal_without_key_data_still_alerts(self):
+        total = await alerts.report_pending_withdrawals(self._db((self._saque(), "Ana", None, None)))
+
+        self.assertEqual(total, 1)
+        self.assertIn("chave não informada", self.send.await_args.args[1][0])
+
+
 class SendAlertTests(unittest.IsolatedAsyncioTestCase):
     async def test_sends_to_each_recipient(self):
         with patch.object(alerts.settings, "ALERT_EMAILS", "a@example.com, b@example.com"), \
