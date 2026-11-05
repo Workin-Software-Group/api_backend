@@ -96,6 +96,28 @@ class OrderGuardTests(unittest.IsolatedAsyncioTestCase):
 
 
 class WithdrawalTests(unittest.IsolatedAsyncioTestCase):
+    def _saque(self, **extra):
+        return SimpleNamespace(id="s-1", usuario_id="u-1", valor=Decimal("50.00"), status="SOLICITADO",
+                               conta_bancaria_id="cb-1", codigo_transferencia=None, motivo_falha=None,
+                               solicitado_em=None, processado_em=None, **extra)
+
+    def test_list_item_shows_who_receives_and_the_full_pix_key(self):
+        conta = SimpleNamespace(id="cb-1", banco="PIX", agencia="-", conta="-", digito=None, tipo_conta="PIX",
+                                chave_pix="11987654321", tipo_chave_pix="CELULAR", titular="Ana",
+                                cpf_cnpj="52998224725", is_verificada=False, is_bloqueada=False)
+
+        item = withdrawals._saque_com_destino(self._saque(usuario=SimpleNamespace(nome="Ana"), conta_bancaria=conta))
+
+        self.assertEqual(item["usuario_nome"], "Ana")
+        self.assertEqual(item["conta_bancaria"]["chave_pix"], "11987654321")
+        self.assertEqual(item["conta_bancaria"]["tipo_chave_pix"], "CELULAR")
+
+    def test_list_item_without_account_keeps_the_field_as_null(self):
+        item = withdrawals._saque_com_destino(self._saque(usuario=None, conta_bancaria=None))
+
+        self.assertIsNone(item["usuario_nome"])
+        self.assertIsNone(item["conta_bancaria"])
+
     async def test_approve_refuses_blocked_bank_account(self):
         saque = SimpleNamespace(id="s-1", status="SOLICITADO", conta_bancaria_id="cb-1")
         conta = SimpleNamespace(id="cb-1", is_bloqueada=True)
