@@ -352,6 +352,10 @@ class ContaBancaria(Base):
     is_principal = Column(Boolean, default=False)
     is_verificada = Column(Boolean, default=False)
     is_bloqueada = Column(Boolean, nullable=False, default=False, server_default="false")
+    tipo_chave_pix = Column(String(20))
+    # Até quando a chave não aceita saque: carência depois de trocar (ver bank_accounts.save_pix_key).
+    liberada_em = Column(DateTime)
+    removida_em = Column(DateTime)
     criado_em = Column(DateTime, default=func.now())
 
     usuario = relationship("Usuario", back_populates="contas_bancarias")
