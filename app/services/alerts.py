@@ -22,8 +22,20 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.datas import horario_br
 from app.core.email.service import send_ops_alert
-from app.models.models import Carteira, LogAtividade, OrdemServico, Payment, PaymentStatus, Transacao
+from app.models.models import (
+    Carteira,
+    ContaBancaria,
+    LogAtividade,
+    OrdemServico,
+    Payment,
+    PaymentStatus,
+    Saque,
+    Transacao,
+    Usuario,
+)
+from app.services.pix_keys import mask_key
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +48,8 @@ WATCHDOG_INTERVAL_SECONDS = 120
 WATCHDOG_FAILURES_TO_ALERT = 2
 WORKER_REPEAT_SECONDS = 3600
 PAYMENT_REPEAT_SECONDS = 86400
+# Saque ainda não aprovado volta no e-mail do dia seguinte: a transferência é manual e tem prazo.
+WITHDRAWAL_REPEAT_SECONDS = 86400
 
 # Falha do estorno automático de Pix duplicado: dá tempo de a reconciliação tentar de novo.
 UNCAPTURED_GRACE_MINUTES = 30
@@ -222,4 +236,36 @@ async def report_payment_problems(db: AsyncSession, agora: datetime) -> int:
     novos = [texto for chave, texto in await payment_problems(db, agora) if _claim(chave, PAYMENT_REPEAT_SECONDS)]
     if novos:
         await send_alert("Workin: pagamentos precisam de atenção", novos)
+    return len(novos)
+
+
+async def report_pending_withdrawals(db: AsyncSession) -> int:
+    """Avisa dos saques que aguardam a transferência manual. Retorna quantos foram informados."""
+    resultado = await db.execute(
+        select(Saque, Usuario.nome, ContaBancaria.tipo_chave_pix, ContaBancaria.chave_pix)
+        .join(Usuario, Usuario.id == Saque.usuario_id)
+        .outerjoin(ContaBancaria, ContaBancaria.id == Saque.conta_bancaria_id)
+        .where(Saque.status == "SOLICITADO")
+        .order_by(Saque.solicitado_em)
+    )
+    novos: list[tuple[str, str]] = []
+    for saque, nome, tipo_chave, chave in resultado.all():
+        if not _claim(f"saque:{saque.id}", WITHDRAWAL_REPEAT_SECONDS):
+            continue
+        # O e-mail só identifica o saque: a chave completa fica no gestor.
+        destino = mask_key(tipo_chave, chave) if tipo_chave and chave else "chave não informada"
+        valor = f"{saque.valor:.2f}".replace(".", ",")
+        novos.append((
+            f"saque:{saque.id}",
+            f"R$ {valor} para {nome} (Pix {destino}), pedido em {horario_br(saque.solicitado_em)}. Saque {saque.id}.",
+        ))
+    if not novos:
+        return 0
+
+    prazo = f"Faça o Pix e conclua no gestor em até {settings.WITHDRAWAL_SLA_BUSINESS_DAYS} dias úteis do pedido."
+    if not await send_alert("Workin: saque aguardando transferência", [texto for _, texto in novos] + [prazo]):
+        # Sem isso a falha do envio esconderia o saque até o dia seguinte; assim a próxima rodada tenta de novo.
+        for chave_alerta, _ in novos:
+            _release(chave_alerta)
+        return 0
     return len(novos)
