@@ -2,6 +2,7 @@ import json
 import time
 import unittest
 from datetime import datetime
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -115,13 +116,14 @@ class PaymentProblemsTests(unittest.IsolatedAsyncioTestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def _db(self):
+    def _db(self, bloqueado=Decimal("10.00"), retido=Decimal("10.00")):
         db = AsyncMock()
         db.execute = AsyncMock(side_effect=[
             _Rows(scalars=[SimpleNamespace(acao="PAGAMENTO_DIVERGENTE", entidade_id="pay-1"),
                            SimpleNamespace(acao="PAGAMENTO_DIVERGENTE", entidade_id="pay-1")]),
             _Rows(rows=[("pay-2", "OS-2026-00001")]),
             _Rows(rows=[("tx-1", "OS-2026-00002")]),
+            SimpleNamespace(one=lambda: (bloqueado, retido)),
         ])
         return db
 
@@ -141,6 +143,16 @@ class PaymentProblemsTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(total, 0)
         self.send.assert_awaited_once()
+
+
+class ReconciliationAlertTests(PaymentProblemsTests):
+    async def test_alerts_when_blocked_balance_differs_from_held_payments(self):
+        total = await alerts.report_payment_problems(
+            self._db(bloqueado=Decimal("100.00"), retido=Decimal("90.00")), datetime.utcnow()
+        )
+
+        self.assertEqual(total, 4)
+        self.assertTrue(any("Conferência financeira" in linha for linha in self.send.await_args.args[1]))
 
 
 class SendAlertTests(unittest.IsolatedAsyncioTestCase):

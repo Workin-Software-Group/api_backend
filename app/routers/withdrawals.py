@@ -2,15 +2,19 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from typing import Optional
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.core.config import settings
 from app.models.models import Usuario, Carteira, MovimentoCarteira, ContaBancaria, Saque
 from app.schemas.withdrawals import WithdrawalCreate
 from app.core.responses import success_response, error_response
+from app.services.escrow import to_money
 
 router = APIRouter()
+
+# Pedido igual dentro desse intervalo é duplo toque, não um segundo saque.
+DUPLICATE_WINDOW = timedelta(seconds=60)
 
 
 def _saque_to_dict(s: Saque) -> dict:
@@ -38,13 +42,14 @@ async def create_withdrawal(
             status_code=403,
         )
 
-    if body.valor < settings.MIN_WITHDRAWAL_AMOUNT:
+    valor = to_money(body.valor)
+    if valor < to_money(settings.MIN_WITHDRAWAL_AMOUNT):
         return error_response(
             "MIN_AMOUNT",
             f"Valor mínimo de saque é R$ {settings.MIN_WITHDRAWAL_AMOUNT:.2f}",
             status_code=400,
         )
-    if body.valor > settings.MAX_WITHDRAWAL_AMOUNT:
+    if valor > to_money(settings.MAX_WITHDRAWAL_AMOUNT):
         return error_response(
             "MAX_AMOUNT",
             f"Valor máximo de saque é R$ {settings.MAX_WITHDRAWAL_AMOUNT:.2f}",
@@ -67,8 +72,8 @@ async def create_withdrawal(
             func.date(Saque.solicitado_em) == today,
         )
     )
-    daily_total = float(daily_result.scalar() or 0)
-    if daily_total + body.valor > settings.DAILY_WITHDRAWAL_LIMIT:
+    daily_total = to_money(daily_result.scalar())
+    if daily_total + valor > to_money(settings.DAILY_WITHDRAWAL_LIMIT):
         return error_response(
             "DAILY_LIMIT_EXCEEDED",
             f"Limite diário de R$ {settings.DAILY_WITHDRAWAL_LIMIT:.2f} atingido",
@@ -93,18 +98,31 @@ async def create_withdrawal(
             status_code=403,
         )
 
+    # Duplo toque no botão: a carteira já está travada, então a checagem não tem corrida.
+    repetido = await db.scalar(
+        select(Saque.id).where(
+            Saque.usuario_id == current_user.id,
+            Saque.conta_bancaria_id == body.conta_bancaria_id,
+            Saque.valor == valor,
+            Saque.status == "SOLICITADO",
+            Saque.solicitado_em >= datetime.utcnow() - DUPLICATE_WINDOW,
+        ).limit(1)
+    )
+    if repetido:
+        return error_response("DUPLICATE_WITHDRAWAL", "Este saque acabou de ser solicitado", status_code=409)
+
     # Check wallet balance
-    if not wallet or float(wallet.saldo or 0) < body.valor:
+    if not wallet or to_money(wallet.saldo) < valor:
         return error_response("INSUFFICIENT_BALANCE", "Saldo insuficiente", status_code=400)
 
     # Deduct from wallet
-    wallet.saldo = float(wallet.saldo or 0) - body.valor
-    novo_saldo = float(wallet.saldo)
+    novo_saldo = to_money(wallet.saldo) - valor
+    wallet.saldo = novo_saldo
 
     movimento = MovimentoCarteira(
         carteira_id=wallet.id,
         tipo="SAQUE",
-        valor=-body.valor,
+        valor=-valor,
         saldo_apos=novo_saldo,
         descricao=f"Saque para conta {account.banco} ag {account.agencia}",
     )
@@ -113,7 +131,7 @@ async def create_withdrawal(
     saque = Saque(
         usuario_id=current_user.id,
         conta_bancaria_id=body.conta_bancaria_id,
-        valor=body.valor,
+        valor=valor,
         status="SOLICITADO",
     )
     db.add(saque)
