@@ -1,17 +1,17 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional
 from decimal import Decimal
 
 
 class ProposalCreate(BaseModel):
     solicitacao_id: str
-    valor: Decimal
+    valor: Decimal = Field(gt=0, max_digits=10, decimal_places=2)
     prazo_dias: int
     mensagem: str
 
 
 class CounterProposalCreate(BaseModel):
-    valor: Decimal
+    valor: Decimal = Field(gt=0, max_digits=10, decimal_places=2)
     prazo_dias: Optional[int] = None
     mensagem: str
 

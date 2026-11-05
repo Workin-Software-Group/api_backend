@@ -38,7 +38,10 @@ async def create_dispute(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    order_result = await db.execute(select(OrdemServico).where(OrdemServico.id == body.ordem_servico_id))
+    # Trava a OS: sem isso, a disputa e a liberação do pagamento podem acontecer juntas.
+    order_result = await db.execute(
+        select(OrdemServico).where(OrdemServico.id == body.ordem_servico_id).with_for_update()
+    )
     order = order_result.scalar_one_or_none()
     if not order:
         return error_response("NOT_FOUND", "Ordem de serviço não encontrada", status_code=404)

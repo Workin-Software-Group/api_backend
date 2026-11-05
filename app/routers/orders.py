@@ -216,7 +216,8 @@ async def start_order(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(_order_query(order_id))
+    # Trava a OS: cancelamento e aprovação mexem no dinheiro e no status ao mesmo tempo.
+    result = await db.execute(_order_query(order_id).with_for_update())
     order = result.scalar_one_or_none()
     if not order:
         return error_response("NOT_FOUND", "Ordem de serviço não encontrada", status_code=404)
@@ -245,7 +246,7 @@ async def complete_order(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(_order_query(order_id))
+    result = await db.execute(_order_query(order_id).with_for_update())
     order = result.scalar_one_or_none()
     if not order:
         return error_response("NOT_FOUND", "Ordem de serviço não encontrada", status_code=404)
