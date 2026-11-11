@@ -57,6 +57,32 @@ class UploadFileTests(unittest.IsolatedAsyncioTestCase):
             public_url, f"https://proj.supabase.co/storage/v1/object/public/portfolio/{path}"
         )
 
+    async def test_profile_photo_is_stored_in_public_portfolio_bucket(self):
+        post = AsyncMock(return_value=_fake_response(200))
+        with patch.object(storage.settings, "SUPABASE_URL", "https://proj.supabase.co"), patch.object(
+            storage.settings, "SUPABASE_SERVICE_ROLE_KEY", "service-key"
+        ), patch("app.services.storage.httpx.AsyncClient") as client_class:
+            client_class.return_value.__aenter__.return_value.post = post
+            path = await storage.upload_file("perfil", "cliente-1", _upload(JPEG_HEADER))
+            public_url = storage.get_public_url(path)
+
+        destino = post.await_args.args[0]
+        self.assertIn("/storage/v1/object/portfolio/cliente-1/", destino)
+        self.assertNotIn("/object/perfil/", destino)
+        self.assertTrue(path.startswith("cliente-1/"))
+        self.assertTrue(path.endswith(".jpg"))
+        self.assertEqual(
+            public_url,
+            f"https://proj.supabase.co/storage/v1/object/public/portfolio/{path}",
+        )
+
+    async def test_profile_photo_rejects_video(self):
+        video = b"\x00\x00\x00\x18ftyp" + b"\x00" * 16
+        with self.assertRaises(storage.AppError) as ctx:
+            await storage.upload_file("perfil", "cliente-1", _upload(video, "foto.mp4"))
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertEqual(ctx.exception.error_code, "INVALID_FILE_TYPE")
+
     async def test_fake_extension_content_rejected(self):
         with self.assertRaises(storage.AppError) as ctx:
             await storage.upload_file("portfolio", "user-1", _upload(FAKE_EXE, "foto.jpg"))
