@@ -188,7 +188,7 @@ async def update_my_provider_profile(
 async def list_providers(
     q: Optional[str] = Query(None),
     categoria_id: Optional[str] = Query(None),
-    categoria: Optional[str] = Query(None),
+    categoria: Optional[str] = Query(None, max_length=600),
     cidade: Optional[str] = Query(None),
     estado: Optional[str] = Query(None),
     avaliacao_min: Optional[float] = Query(None),
@@ -229,13 +229,17 @@ async def list_providers(
         )
 
     if categoria:
-        nomes = [nome.strip() for nome in categoria.split(",") if nome.strip()]
+        nomes = list(
+            dict.fromkeys(
+                nome.strip().lower() for nome in categoria.split(",") if nome.strip()
+            )
+        )[:10]
         if nomes:
             query = query.where(
                 Prestador.servicos.any(
                     and_(
                         Servico.is_ativo == True,
-                        Servico.categoria.has(Categoria.nome.in_(nomes)),
+                        Servico.categoria.has(func.lower(Categoria.nome).in_(nomes)),
                     )
                 )
             )
