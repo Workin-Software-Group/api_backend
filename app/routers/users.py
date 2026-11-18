@@ -1,6 +1,6 @@
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.core.database import get_db
@@ -11,6 +11,7 @@ from app.schemas.users import UpdateUserRequest, ChangePasswordRequest, DeleteAc
 from app.core.responses import success_response, error_response
 from app.core.email import send_password_changed_notice
 from app.core.validators import validar_cpf
+from app.services import storage
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +60,16 @@ async def update_me(
     await db.commit()
     await db.refresh(current_user)
     return success_response(_user_to_dict(current_user))
+
+
+@router.post("/me/foto")
+async def upload_foto_perfil(
+    file: UploadFile = File(...),
+    current_user: Usuario = Depends(get_current_user),
+):
+    """Foto de perfil de cliente ou prestador. O portfólio continua restrito ao prestador."""
+    path = await storage.upload_file("perfil", current_user.id, file)
+    return success_response({"path": path, "url": storage.get_public_url(path)})
 
 
 @router.patch("/me/password")

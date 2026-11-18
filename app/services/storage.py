@@ -1,4 +1,8 @@
-"""Upload/download de arquivos no Supabase Storage (buckets `portfolio`, `kyc` e `solicitacoes`)."""
+"""Upload/download de arquivos no Supabase Storage.
+
+Buckets físicos: `portfolio`, `kyc` e `solicitacoes`. A foto de perfil usa as
+regras `perfil` e é gravada no bucket público `portfolio`.
+"""
 import logging
 import uuid
 from typing import Optional
@@ -24,6 +28,16 @@ BUCKET_LIMITS = {
         "max_size": 10 * 1024 * 1024,
         "allowed_types": {"image/jpeg", "image/png", "image/webp"},
     },
+    "perfil": {
+        "max_size": 5 * 1024 * 1024,
+        "allowed_types": {"image/jpeg", "image/png", "image/webp"},
+    },
+}
+
+# A foto de perfil precisa de URL pública. O bucket `portfolio` já é público;
+# não há bucket próprio de avatar no Storage.
+_STORAGE_BUCKET = {
+    "perfil": "portfolio",
 }
 
 EXTENSION_BY_MIME = {
@@ -104,20 +118,21 @@ async def _read_and_validate(file: UploadFile, bucket: str) -> tuple[bytes, str,
 async def upload_file(bucket: str, user_id: str, file: UploadFile) -> str:
     """Valida e envia o arquivo para o bucket, retornando o caminho salvo."""
     content, mime, ext = await _read_and_validate(file, bucket)
+    destino = _STORAGE_BUCKET.get(bucket, bucket)
     path = f"{user_id}/{uuid.uuid4()}{ext}"
-    url = f"{settings.SUPABASE_URL}/storage/v1/object/{bucket}/{path}"
+    url = f"{settings.SUPABASE_URL}/storage/v1/object/{destino}/{path}"
 
     async with httpx.AsyncClient(timeout=30.0) as client:
         try:
             resp = await client.post(url, headers=_headers(mime), content=content)
         except httpx.HTTPError as exc:
-            logger.error("Falha de rede ao enviar para o Supabase Storage (bucket=%s): %r", bucket, exc)
+            logger.error("Falha de rede ao enviar para o Supabase Storage (bucket=%s): %r", destino, exc)
             raise AppError(502, "STORAGE_UNAVAILABLE", "Falha ao enviar arquivo, tente novamente")
 
     if resp.status_code not in (200, 201):
         logger.error(
             "Supabase Storage recusou o upload (bucket=%s, status=%s): %s",
-            bucket, resp.status_code, resp.text,
+            destino, resp.status_code, resp.text,
         )
         raise AppError(502, "STORAGE_UPLOAD_FAILED", "Falha ao salvar arquivo")
 
