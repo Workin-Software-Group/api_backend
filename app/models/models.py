@@ -85,6 +85,8 @@ class Prestador(Base):
     id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
     usuario_id = Column(UUID(as_uuid=False), ForeignKey("usuarios.id", ondelete="CASCADE"), unique=True)
     descricao = Column(Text)
+    # Caminho no bucket (não a URL e não o arquivo do aparelho).
+    foto_capa = Column(Text)
     avaliacao = Column(Numeric(3, 2), default=0)
     total_avaliacoes = Column(Integer, default=0)
     total_servicos = Column(Integer, default=0)
