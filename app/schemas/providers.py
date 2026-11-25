@@ -7,6 +7,8 @@ class UpdateProviderRequest(BaseModel):
     descricao: Optional[str] = None
     is_ativo: Optional[bool] = None
     categoria_ids: Optional[List[str]] = None
+    # Vazio remove a capa. Ausente mantém a atual.
+    foto_capa: Optional[str] = None
 
 
 class ProviderResponse(BaseModel):
