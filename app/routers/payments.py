@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.dependencies import get_current_user, get_db, redis_client
-from app.core.responses import error_response, success_response
+from app.core.responses import error_response, kyc_pendente, success_response
 from app.integrations.mercadopago.signature import is_valid_webhook_signature
 from app.models.models import OrdemServico, Payment, PaymentStatus, Usuario, WebhookEvent
 from app.schemas.payment import CreatePixRequest
@@ -33,6 +33,8 @@ async def create_pix(
     current_user: Usuario = Depends(get_current_user),
 ):
     """Gera (ou devolve, se ainda válido) o Pix da OS. Chamadas repetidas não criam cobranças novas."""
+    if bloqueio := kyc_pendente(current_user, "pagar"):
+        return bloqueio
     order = await payment_service.lock_order(db, data.ordem_servico_id)
     if not order:
         return error_response("NOT_FOUND", "Ordem de serviço não encontrada", status_code=404)

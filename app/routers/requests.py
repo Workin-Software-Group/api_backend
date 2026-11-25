@@ -9,7 +9,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.core.localizacao import condicoes_endereco
-from app.core.responses import error_response, success_response
+from app.core.responses import error_response, kyc_pendente, success_response
 from app.models.models import (
     Categoria,
     Endereco,
@@ -135,6 +135,8 @@ async def create_request(
 ):
     if current_user.tipo_usuario not in ("CLIENTE", "AMBOS"):
         return error_response("FORBIDDEN", "Apenas clientes podem criar solicitações", status_code=403)
+    if bloqueio := kyc_pendente(current_user, "publicar solicitações"):
+        return bloqueio
 
     count_result = await db.execute(
         select(func.count()).select_from(Solicitacao).where(

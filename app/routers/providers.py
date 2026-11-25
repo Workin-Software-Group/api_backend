@@ -11,8 +11,36 @@ from app.core.localizacao import escolher_endereco_principal, consulta_usuarios_
 from app.core.responses import error_response, success_response
 from app.models.models import Categoria, Prestador, Servico, Usuario
 from app.schemas.providers import UpdateProviderRequest
+from app.services import storage
 
 router = APIRouter()
+
+
+class CapaInvalida(Exception):
+    """Capa que não veio do upload deste prestador."""
+
+
+def normalizar_foto_capa(valor: Optional[str], usuario_id: str) -> Optional[str]:
+    """Guarda o caminho no bucket. Vazio remove. Arquivo do aparelho não entra."""
+    texto = (valor or "").strip()
+    if not texto:
+        return None
+    if storage.is_legacy_mock_url(texto):
+        raise CapaInvalida()
+    caminho = storage.to_path(texto)
+    if (
+        len(caminho) > 500
+        or any(caractere.isspace() for caractere in caminho)
+        or not storage.is_owned_path(caminho, usuario_id)
+    ):
+        raise CapaInvalida()
+    return caminho
+
+
+def url_foto_capa(valor: Optional[str]) -> Optional[str]:
+    if not valor or storage.is_legacy_mock_url(valor):
+        return None
+    return storage.get_public_url(valor)
 
 
 def _areas_atendimento(enderecos) -> list[dict]:
@@ -83,6 +111,7 @@ def _prestador_to_dict(p: Prestador) -> dict:
             "is_verificado": False,
         },
         "descricao": p.descricao,
+        "foto_capa": url_foto_capa(p.foto_capa),
         "avaliacao": float(p.avaliacao) if p.avaliacao else 0,
         "total_avaliacoes": p.total_avaliacoes,
         "total_servicos": p.total_servicos,
@@ -166,6 +195,23 @@ async def update_my_provider_profile(
     if not prestador:
         return error_response("NOT_FOUND", "Perfil de prestador não encontrado", status_code=404)
 
+    capa_anterior = None
+    capa_nova = None
+    trocou_capa = False
+    if body.foto_capa is not None:
+        try:
+            capa_nova = normalizar_foto_capa(body.foto_capa, current_user.id)
+        except CapaInvalida:
+            return error_response(
+                "INVALID_MEDIA_URL",
+                "Capa inválida: envie a imagem pelo upload",
+                field="foto_capa",
+                status_code=400,
+            )
+        capa_anterior = prestador.foto_capa
+        anterior = storage.to_path(capa_anterior) if capa_anterior else None
+        trocou_capa = capa_nova != anterior
+
     if body.descricao is not None:
         prestador.descricao = body.descricao
     if body.is_ativo is not None:
@@ -173,8 +219,12 @@ async def update_my_provider_profile(
     if body.categoria_ids is not None:
         result = await db.execute(select(Categoria).where(Categoria.id.in_(body.categoria_ids)))
         prestador.categorias = result.scalars().all()
+    if trocou_capa:
+        prestador.foto_capa = capa_nova
 
     await db.commit()
+    if trocou_capa and capa_anterior and capa_anterior != capa_nova:
+        await storage.delete_file("portfolio", capa_anterior)
     result = await db.execute(
         select(Prestador)
         .where(Prestador.id == prestador.id)

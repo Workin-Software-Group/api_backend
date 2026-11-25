@@ -11,7 +11,7 @@ from app.models.models import (
     Usuario, Prestador, Solicitacao, Proposta, OrdemServico, Chat
 )
 from app.schemas.proposals import ProposalCreate, CounterProposalCreate
-from app.core.responses import success_response, error_response
+from app.core.responses import success_response, error_response, kyc_pendente
 from app.services.notifications import notify, prestador_usuario_id
 router = APIRouter()
 
@@ -123,6 +123,8 @@ async def counter_proposal(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    if bloqueio := kyc_pendente(current_user, "negociar propostas"):
+        return bloqueio
     result = await db.execute(select(Proposta).where(Proposta.id == proposal_id))
     proposta = result.scalar_one_or_none()
     if not proposta:
@@ -277,6 +279,8 @@ async def accept_proposal(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    if bloqueio := kyc_pendente(current_user, "aceitar propostas"):
+        return bloqueio
     result = await db.execute(
         select(Proposta)
         .where(Proposta.id == proposal_id)
