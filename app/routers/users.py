@@ -47,9 +47,18 @@ async def update_me(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    if body.cpf is not None:
-        if body.cpf != current_user.cpf:
-            validar_cpf(body.cpf)
+    if body.cpf is not None and body.cpf != current_user.cpf:
+        # O CPF é a identidade conferida no KYC: depois de informado não muda pelo app. Se estiver
+        # errado, o usuário exclui a conta e se cadastra de novo (o Gestor orienta isso ao recusar
+        # o KYC). Conta sem CPF (ex.: cadastro pelo Google) ainda pode informar o primeiro.
+        if current_user.cpf:
+            return error_response(
+                "CPF_IMMUTABLE",
+                "O CPF não pode ser alterado. Se estiver errado, exclua a conta e cadastre-se novamente.",
+                field="cpf",
+                status_code=409,
+            )
+        validar_cpf(body.cpf)
         current_user.cpf = body.cpf
     if body.nome is not None:
         current_user.nome = body.nome
