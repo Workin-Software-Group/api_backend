@@ -4,6 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
+from app.core.ibge_municipios import municipios_por_uf
 from app.core.localizacao import (
     NOME_UF,
     escolher_endereco_principal,
@@ -39,12 +40,18 @@ async def list_cities(
     if uf is None:
         return error_response("INVALID_STATE", "Estado inválido", field="estado", status_code=400)
 
+    cidades: dict[str, str] = {}
+    for nome in await municipios_por_uf(uf):
+        exibicao = _exibir(nome)
+        chave = fold(exibicao)
+        if chave:
+            cidades[chave] = exibicao
+
     resultado = await db.scalars(
         select(Endereco.cidade).where(
             coluna_comparavel(Endereco.estado).in_([uf, NOME_UF[uf]])
         )
     )
-    cidades: dict[str, str] = {}
     for cidade in resultado.all():
         if not cidade:
             continue
