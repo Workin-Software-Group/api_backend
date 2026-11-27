@@ -8,8 +8,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.dependencies import get_current_admin
 from app.core.responses import error_response, success_response
-from app.models.models import Avaliacao, Denuncia, OrdemServico, PortfolioMidia, Prestador, Servico, Usuario
-from app.schemas.admin import ReportDecisionEnum, ReportResolveRequest, ServiceStatusRequest
+from app.models.models import (
+    Avaliacao, Denuncia, OrdemServico, PortfolioMidia, Prestador, RevisaoFoto, Servico, Usuario,
+)
+from app.schemas.admin import (
+    PhotoReviewApproveRequest, PhotoReviewRejectRequest, ReportDecisionEnum, ReportResolveRequest,
+    ServiceStatusRequest,
+)
 from app.services import storage
 from app.services.admin import iso, log_admin_action, money, notify, paginate
 from app.services.reviews import recalcular_avaliacao_prestador
@@ -276,3 +281,124 @@ async def delete_portfolio_media(
     # Arquivo só sai do storage depois que o registro foi apagado com sucesso.
     await storage.delete_file("portfolio", snapshot["url"])
     return success_response({"id": midia_id, "message": "Mídia removida"})
+
+
+# --- Fotos (perfil e capa do prestador) ---
+# Moderação posterior: a foto já está publicada; recusar a remove e avisa o usuário.
+
+def _revisao_foto_dict(r: RevisaoFoto) -> dict:
+    return {
+        "id": r.id,
+        "usuario_id": r.usuario_id,
+        "prestador_id": r.prestador_id,
+        "tipo": r.tipo,
+        "foto": r.foto,
+        "url": storage.get_public_url(r.foto),
+        "status": r.status,
+        "motivo": r.motivo,
+        "revisado_por": r.revisado_por,
+        "revisado_em": iso(r.revisado_em),
+        "criado_em": iso(r.criado_em),
+    }
+
+
+async def _lock_pending_review(db: AsyncSession, review_id: str):
+    revisao = (
+        await db.execute(select(RevisaoFoto).where(RevisaoFoto.id == review_id).with_for_update())
+    ).scalar_one_or_none()
+    if not revisao:
+        return None, error_response("NOT_FOUND", "Revisão de foto não encontrada", status_code=404)
+    if revisao.status != "PENDENTE":
+        return None, error_response("ALREADY_REVIEWED", "Esta foto já foi revisada ou trocada pelo usuário", status_code=409)
+    return revisao, None
+
+
+@router.get("/photo-reviews")
+async def list_photo_reviews(
+    status: Optional[str] = Query(None, description="PENDENTE, APROVADA, RECUSADA ou SUBSTITUIDA"),
+    tipo: Optional[str] = Query(None, description="PERFIL ou CAPA"),
+    usuario_id: Optional[str] = Query(None),
+    limit: int = Query(20, le=100),
+    cursor: Optional[str] = Query(None),
+    admin: Usuario = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    query = select(RevisaoFoto)
+    if status:
+        query = query.where(RevisaoFoto.status == status)
+    if tipo:
+        query = query.where(RevisaoFoto.tipo == tipo)
+    if usuario_id:
+        query = query.where(RevisaoFoto.usuario_id == usuario_id)
+    page, meta = await paginate(db, query, RevisaoFoto.criado_em, limit, cursor)
+    return success_response([_revisao_foto_dict(r) for r in page], meta=meta)
+
+
+@router.patch("/photo-reviews/{review_id}/approve")
+async def approve_photo(
+    review_id: str,
+    body: PhotoReviewApproveRequest,
+    admin: Usuario = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    revisao, erro = await _lock_pending_review(db, review_id)
+    if erro:
+        return erro
+
+    revisao.status = "APROVADA"
+    revisao.motivo = body.motivo
+    revisao.revisado_por = admin.id
+    revisao.revisado_em = datetime.utcnow()
+    log_admin_action(db, admin, "revisao_foto", revisao.id, "ADMIN_FOTO_APROVADA", body.motivo,
+                     {"status": "PENDENTE"}, {"status": "APROVADA"},
+                     {"tipo": revisao.tipo, "usuario_id": revisao.usuario_id})
+    await db.commit()
+    return success_response(_revisao_foto_dict(revisao))
+
+
+@router.patch("/photo-reviews/{review_id}/reject")
+async def reject_photo(
+    review_id: str,
+    body: PhotoReviewRejectRequest,
+    admin: Usuario = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    revisao, erro = await _lock_pending_review(db, review_id)
+    if erro:
+        return erro
+
+    # Só remove se ainda for a foto publicada (o registro PENDENTE garante isso, mas a foto pode
+    # ter sido apagada por outro caminho, ex.: exclusão da conta).
+    removida = False
+    if revisao.tipo == "PERFIL":
+        usuario = (
+            await db.execute(select(Usuario).where(Usuario.id == revisao.usuario_id).with_for_update())
+        ).scalar_one_or_none()
+        if usuario and usuario.foto_perfil == revisao.foto:
+            usuario.foto_perfil = None
+            removida = True
+    else:
+        prestador = (
+            await db.execute(select(Prestador).where(Prestador.id == revisao.prestador_id).with_for_update())
+        ).scalar_one_or_none()
+        if prestador and prestador.foto_capa and storage.to_path(prestador.foto_capa) == storage.to_path(revisao.foto):
+            prestador.foto_capa = None
+            removida = True
+
+    revisao.status = "RECUSADA"
+    revisao.motivo = body.motivo
+    revisao.revisado_por = admin.id
+    revisao.revisado_em = datetime.utcnow()
+
+    qual = "de perfil" if revisao.tipo == "PERFIL" else "de capa"
+    log_admin_action(db, admin, "revisao_foto", revisao.id, "ADMIN_FOTO_RECUSADA", body.motivo,
+                     {"status": "PENDENTE"}, {"status": "RECUSADA"},
+                     {"tipo": revisao.tipo, "usuario_id": revisao.usuario_id, "foto_removida": removida})
+    notify(db, revisao.usuario_id, f"Sua foto {qual} foi removida pela moderação",
+           f"Motivo: {body.motivo}. Envie outra foto que siga as regras da plataforma.",
+           "revisao_foto", revisao.id)
+    await db.commit()
+    # Arquivo só sai do storage depois que a remoção foi gravada (mesmo padrão do portfólio).
+    if removida:
+        await storage.delete_file("portfolio", revisao.foto)
+    return success_response({**_revisao_foto_dict(revisao), "foto_removida": removida})

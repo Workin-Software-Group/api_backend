@@ -14,6 +14,7 @@ from app.models.models import (
     LogAtividade,
     Notificacao,
     OrdemServico,
+    RevisaoFoto,
     Saque,
     Transacao,
     Usuario,
@@ -154,6 +155,9 @@ async def get_metrics(
             ),
             "denuncias_pendentes": await _count(
                 select(func.count()).select_from(Denuncia).where(Denuncia.status == "PENDENTE")
+            ),
+            "fotos_pendentes": await _count(
+                select(func.count()).select_from(RevisaoFoto).where(RevisaoFoto.status == "PENDENTE")
             ),
             "reembolsos_pendentes_manual": await _count(
                 select(func.count()).select_from(Transacao).where(

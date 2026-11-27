@@ -11,7 +11,7 @@ from app.core.localizacao import escolher_endereco_principal, consulta_usuarios_
 from app.core.responses import error_response, success_response
 from app.models.models import Categoria, Prestador, Servico, Usuario
 from app.schemas.providers import UpdateProviderRequest
-from app.services import storage
+from app.services import photo_review, storage
 
 router = APIRouter()
 
@@ -221,6 +221,10 @@ async def update_my_provider_profile(
         prestador.categorias = result.scalars().all()
     if trocou_capa:
         prestador.foto_capa = capa_nova
+        # Publica na hora; a troca entra na fila de revisão do Gestor.
+        await photo_review.registrar_troca(
+            db, current_user.id, photo_review.TIPO_CAPA, capa_nova, prestador_id=prestador.id
+        )
 
     await db.commit()
     if trocou_capa and capa_anterior and capa_anterior != capa_nova:
