@@ -29,6 +29,7 @@ def _user_to_dict(user: Usuario) -> dict:
         "onboarding_cliente_concluido": user.onboarding_cliente_concluido,
         "tipo_usuario": user.tipo_usuario,
         "is_verificado": user.is_verificado,
+        "is_premium": bool(user.is_premium),
         "is_ativo": user.is_ativo,
         "foto_perfil": user.foto_perfil,
         "ultimo_login": user.ultimo_login.isoformat() if user.ultimo_login else None,

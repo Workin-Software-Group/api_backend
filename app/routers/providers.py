@@ -102,6 +102,7 @@ def _prestador_to_dict(p: Prestador) -> dict:
             "nome": usuario.nome,
             "foto_perfil": usuario.foto_perfil,
             "is_verificado": usuario.is_verificado,
+            "is_premium": bool(usuario.is_premium),
         }
         if usuario
         else {
@@ -109,6 +110,7 @@ def _prestador_to_dict(p: Prestador) -> dict:
             "nome": "Prestador",
             "foto_perfil": None,
             "is_verificado": False,
+            "is_premium": False,
         },
         "descricao": p.descricao,
         "foto_capa": url_foto_capa(p.foto_capa),
@@ -119,6 +121,7 @@ def _prestador_to_dict(p: Prestador) -> dict:
         "tempo_resposta_minutos": p.tempo_resposta_minutos,
         "is_ativo": p.is_ativo,
         "is_verificado": usuario.is_verificado if usuario else False,
+        "is_premium": bool(usuario.is_premium) if usuario else False,
         "categorias": categorias,
         "minhas_categorias": [{"id": c.id, "nome": c.nome} for c in p.categorias],
         "categoria_ids": [c.id for c in p.categorias],

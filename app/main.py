@@ -1,7 +1,9 @@
 import asyncio
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.staticfiles import StaticFiles
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -100,6 +102,10 @@ app.include_router(ia.router, prefix="/api/v1/ia", tags=["IA"])
 app.include_router(assistant.router, prefix="/api/v1/assistant", tags=["Assistente IA"])
 app.include_router(reports.router, prefix="/api/v1/reports", tags=["Denúncias"])
 app.include_router(locations.router, prefix="/api/v1/locations", tags=["Localidades"])
+
+_capas = Path(__file__).resolve().parent / "static" / "capas"
+if _capas.is_dir():
+    app.mount("/capas", StaticFiles(directory=_capas), name="capas")
 
 
 @app.get("/health", tags=["Health"])
