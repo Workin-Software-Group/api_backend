@@ -11,7 +11,7 @@ from app.schemas.users import UpdateUserRequest, ChangePasswordRequest, DeleteAc
 from app.core.responses import success_response, error_response
 from app.core.email import send_password_changed_notice
 from app.core.validators import validar_cpf
-from app.services import storage
+from app.services import photo_review, storage
 
 logger = logging.getLogger(__name__)
 
@@ -48,16 +48,27 @@ async def update_me(
     current_user: Usuario = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    if body.cpf is not None:
-        if body.cpf != current_user.cpf:
-            validar_cpf(body.cpf)
+    if body.cpf is not None and body.cpf != current_user.cpf:
+        # O CPF é a identidade conferida no KYC: depois de informado não muda pelo app. Se estiver
+        # errado, o usuário exclui a conta e se cadastra de novo (o Gestor orienta isso ao recusar
+        # o KYC). Conta sem CPF (ex.: cadastro pelo Google) ainda pode informar o primeiro.
+        if current_user.cpf:
+            return error_response(
+                "CPF_IMMUTABLE",
+                "O CPF não pode ser alterado. Se estiver errado, exclua a conta e cadastre-se novamente.",
+                field="cpf",
+                status_code=409,
+            )
+        validar_cpf(body.cpf)
         current_user.cpf = body.cpf
     if body.nome is not None:
         current_user.nome = body.nome
     if body.telefone is not None:
         current_user.telefone = body.telefone
-    if body.foto_perfil is not None:
+    if body.foto_perfil is not None and body.foto_perfil != current_user.foto_perfil:
         current_user.foto_perfil = body.foto_perfil
+        # Publica na hora; a troca entra na fila de revisão do Gestor.
+        await photo_review.registrar_troca(db, current_user.id, photo_review.TIPO_PERFIL, body.foto_perfil or None)
     await db.commit()
     await db.refresh(current_user)
     return success_response(_user_to_dict(current_user))

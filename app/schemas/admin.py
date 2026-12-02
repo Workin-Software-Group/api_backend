@@ -170,3 +170,14 @@ class AdminNotificationRequest(BaseModel):
         if self.broadcast == bool(self.usuario_ids):
             raise ValueError("Informe usuario_ids ou broadcast=true (apenas um dos dois)")
         return self
+
+
+# --- Moderação de fotos (perfil e capa) ---
+
+class PhotoReviewApproveRequest(BaseModel):
+    motivo: Optional[str] = Field(None, max_length=1000)
+
+
+class PhotoReviewRejectRequest(BaseModel):
+    # Vai para o usuário na notificação: diga o que a foto viola.
+    motivo: str = Motivo

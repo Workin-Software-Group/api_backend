@@ -420,6 +420,32 @@ class Denuncia(Base):
     criado_em = Column(DateTime, default=func.now())
 
 
+class RevisaoFoto(Base):
+    """Fila de moderação das fotos que o usuário publica (perfil e capa do prestador).
+
+    A foto vale na hora; a revisão é posterior. Recusar remove a foto do perfil e avisa o
+    usuário. Uma troca nova antes da revisão marca a anterior como SUBSTITUIDA, para a fila
+    mostrar só o que está publicado.
+    """
+    __tablename__ = "revisoes_foto"
+    __table_args__ = (
+        CheckConstraint("tipo IN ('PERFIL','CAPA')", name="ck_revisoes_foto_tipo"),
+        CheckConstraint(
+            "status IN ('PENDENTE','APROVADA','RECUSADA','SUBSTITUIDA')", name="ck_revisoes_foto_status"
+        ),
+    )
+    id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
+    usuario_id = Column(UUID(as_uuid=False), ForeignKey("usuarios.id"), nullable=False, index=True)
+    prestador_id = Column(UUID(as_uuid=False), ForeignKey("prestadores.id"), nullable=True)
+    tipo = Column(String(10), nullable=False)
+    foto = Column(Text, nullable=False)
+    status = Column(String(20), nullable=False, default="PENDENTE")
+    motivo = Column(Text)
+    revisado_por = Column(UUID(as_uuid=False), ForeignKey("usuarios.id"), nullable=True)
+    revisado_em = Column(DateTime)
+    criado_em = Column(DateTime, default=func.now(), index=True)
+
+
 class Disputa(Base):
     __tablename__ = "disputas"
     id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
