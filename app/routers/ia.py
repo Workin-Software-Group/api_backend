@@ -80,6 +80,7 @@ def _provider_payload(provider: Prestador) -> dict:
             "nome": provider.usuario.nome if provider.usuario else "Prestador",
             "foto_perfil": provider.usuario.foto_perfil if provider.usuario else None,
             "is_verificado": provider.usuario.is_verificado if provider.usuario else False,
+            "is_premium": bool(provider.usuario.is_premium) if provider.usuario else False,
         },
         "descricao": provider.descricao,
         "avaliacao": float(provider.avaliacao or 0),
@@ -93,6 +94,7 @@ def _provider_payload(provider: Prestador) -> dict:
         "cidade": cidade,
         "estado": estado,
         "is_verificado": provider.usuario.is_verificado if provider.usuario else False,
+        "is_premium": bool(provider.usuario.is_premium) if provider.usuario else False,
     }
 
 

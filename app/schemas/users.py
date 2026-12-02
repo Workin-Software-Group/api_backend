@@ -26,6 +26,7 @@ class UsuarioResponse(BaseModel):
     telefone: Optional[str]
     tipo_usuario: str
     is_verificado: bool
+    is_premium: bool = False
     is_ativo: bool
     foto_perfil: Optional[str]
     ultimo_login: Optional[datetime]

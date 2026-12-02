@@ -33,6 +33,7 @@ class Usuario(Base):
     is_admin = Column(Boolean, default=False)
     is_ativo = Column(Boolean, default=True)
     is_verificado = Column(Boolean, default=False)
+    is_premium = Column(Boolean, nullable=False, default=False, server_default="false")
     ultimo_login = Column(DateTime)
     reset_token = Column(String(255), nullable=True)
     reset_token_expires = Column(DateTime, nullable=True)
