@@ -9,7 +9,7 @@ from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.core.localizacao import escolher_endereco_principal, consulta_usuarios_no_local
 from app.core.responses import error_response, success_response
-from app.models.models import Categoria, Prestador, Servico, Usuario
+from app.models.models import Categoria, Certificado, Prestador, Servico, Usuario
 from app.schemas.providers import UpdateProviderRequest
 from app.services import photo_review, storage
 
@@ -73,12 +73,26 @@ def _areas_atendimento(enderecos) -> list[dict]:
     return areas
 
 
+def _certificados_aprovados(p: Prestador) -> list:
+    aprovados = []
+    for certificado in p.certificados or []:
+        if certificado.status != "APROVADO":
+            continue
+        nome = certificado.categoria.nome if certificado.categoria and certificado.categoria.nome else None
+        if not nome:
+            continue
+        aprovados.append({"categoria_id": certificado.categoria_id, "categoria": nome})
+    return aprovados
+
+
 def _prestador_to_dict(p: Prestador) -> dict:
     usuario = p.usuario
     enderecos = usuario.enderecos if usuario else []
     endereco = escolher_endereco_principal(enderecos)
     areas = _areas_atendimento(enderecos)
     servicos_ativos = [servico for servico in p.servicos if servico.is_ativo]
+    certificados_aprovados = _certificados_aprovados(p)
+    categorias_certificadas = {item["categoria_id"] for item in certificados_aprovados}
     categorias = sorted(
         {
             servico.categoria.nome
@@ -125,6 +139,7 @@ def _prestador_to_dict(p: Prestador) -> dict:
         "categorias": categorias,
         "minhas_categorias": [{"id": c.id, "nome": c.nome} for c in p.categorias],
         "categoria_ids": [c.id for c in p.categorias],
+        "certificados": certificados_aprovados,
         "tipo_servico": categorias[0] if categorias else None,
         "preco_from": min(precos) if precos else None,
         "bairro": endereco.bairro if endereco else None,
@@ -146,6 +161,7 @@ def _prestador_to_dict(p: Prestador) -> dict:
                 "preco_base": float(servico.preco_base)
                 if servico.preco_base is not None
                 else None,
+                "certificado": servico.categoria_id in categorias_certificadas,
             }
             for servico in servicos_ativos
         ],
@@ -157,6 +173,7 @@ def _provider_options():
         selectinload(Prestador.usuario).selectinload(Usuario.enderecos),
         selectinload(Prestador.servicos).selectinload(Servico.categoria),
         selectinload(Prestador.categorias),
+        selectinload(Prestador.certificados).selectinload(Certificado.categoria),
     )
 
 
