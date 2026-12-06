@@ -16,7 +16,7 @@ from app.routers import (
     portfolio, requests, proposals, orders, chats, reviews,
     transactions, wallet, withdrawals, bank_accounts, schedule,
     disputes, kyc, notifications, admin, ia, assistant, payments, reports,
-    locations,
+    locations, certificados,
 )
 
 @asynccontextmanager
@@ -96,6 +96,7 @@ app.include_router(bank_accounts.router, prefix="/api/v1/bank-accounts", tags=["
 app.include_router(schedule.router, prefix="/api/v1/schedule", tags=["Agenda"])
 app.include_router(disputes.router, prefix="/api/v1/disputes", tags=["Disputas"])
 app.include_router(kyc.router, prefix="/api/v1/kyc", tags=["KYC"])
+app.include_router(certificados.router, prefix="/api/v1/certificados", tags=["Certificados"])
 app.include_router(notifications.router, prefix="/api/v1/notifications", tags=["Notificações"])
 app.include_router(admin.router, prefix="/api/v1/admin", tags=["Admin"])
 app.include_router(ia.router, prefix="/api/v1/ia", tags=["IA"])

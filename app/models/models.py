@@ -104,6 +104,9 @@ class Prestador(Base):
     )
     bloqueios = relationship("BloqueioAgenda", back_populates="prestador", cascade="all, delete-orphan")
     categorias = relationship("Categoria", secondary=prestador_categorias)
+    certificados = relationship(
+        "Certificado", back_populates="prestador", cascade="all, delete-orphan"
+    )
 
 
 class Categoria(Base):
@@ -114,6 +117,7 @@ class Categoria(Base):
 
     servicos = relationship("Servico", back_populates="categoria")
     solicitacoes = relationship("Solicitacao", back_populates="categoria")
+    certificados = relationship("Certificado", back_populates="categoria")
 
 
 class Servico(Base):
@@ -141,6 +145,30 @@ class PortfolioMidia(Base):
     criado_em = Column(DateTime, default=func.now())
 
     prestador = relationship("Prestador", back_populates="portfolio_midias")
+
+
+class Certificado(Base):
+    __tablename__ = "certificados"
+    id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
+    prestador_id = Column(
+        UUID(as_uuid=False), ForeignKey("prestadores.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    categoria_id = Column(UUID(as_uuid=False), ForeignKey("categorias.id"), nullable=False, index=True)
+    # Caminho no bucket privado `kyc`. O link assinado só sai para o dono ou o admin.
+    arquivo_url = Column(Text, nullable=False)
+    status = Column(
+        String(20),
+        CheckConstraint("status IN ('PENDENTE','APROVADO','RECUSADO','SUBSTITUIDO')"),
+        nullable=False,
+        default="PENDENTE",
+    )
+    motivo_recusa = Column(Text)
+    revisado_por = Column(UUID(as_uuid=False), ForeignKey("usuarios.id"), nullable=True)
+    revisado_em = Column(DateTime)
+    criado_em = Column(DateTime, default=func.now())
+
+    prestador = relationship("Prestador", back_populates="certificados")
+    categoria = relationship("Categoria", back_populates="certificados")
 
 
 class Solicitacao(Base):
@@ -492,7 +520,7 @@ class Notificacao(Base):
             "'NOVA_MENSAGEM','OS_AGENDADA','OS_EM_ANDAMENTO','OS_CONCLUIDA','PAGAMENTO_RECEBIDO',"
             "'PAGAMENTO_LIBERADO','NOVA_AVALIACAO','DISPUTA_ABERTA','DISPUTA_RESOLVIDA',"
             "'KYC_APROVADO','KYC_RECUSADO','NOVA_SOLICITACAO','SOLICITACAO_CANCELADA','OS_CANCELADA',"
-            "'AVISO_ADMIN')"
+            "'AVISO_ADMIN','CERTIFICADO_APROVADO','CERTIFICADO_RECUSADO')"
         ),
         nullable=False,
     )
