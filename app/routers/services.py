@@ -5,14 +5,14 @@ from typing import Optional
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.core.config import settings
-from app.models.models import Usuario, Prestador, Servico, Categoria
+from app.models.models import Usuario, Prestador, Servico, Categoria, Certificado
 from app.schemas.services import ServiceCreate, ServiceUpdate
 from app.core.responses import success_response, error_response
 
 router = APIRouter()
 
 
-def _service_to_dict(s: Servico) -> dict:
+def _service_to_dict(s: Servico, certificado: bool = False) -> dict:
     return {
         "id": s.id,
         "titulo": s.titulo,
@@ -21,8 +21,35 @@ def _service_to_dict(s: Servico) -> dict:
         "is_ativo": s.is_ativo,
         "categoria_id": s.categoria_id,
         "prestador_id": s.prestador_id,
+        "certificado": certificado,
         "criado_em": s.criado_em.isoformat() if s.criado_em else None,
     }
+
+
+async def _aprovados_na_pagina(db: AsyncSession, servicos: list[Servico]) -> set[tuple]:
+    pares = {
+        (servico.prestador_id, servico.categoria_id)
+        for servico in servicos
+        if servico.prestador_id and servico.categoria_id
+    }
+    if not pares:
+        return set()
+    prestador_ids = {prestador_id for prestador_id, _ in pares}
+    rows = await db.execute(
+        select(Certificado.prestador_id, Certificado.categoria_id).where(
+            Certificado.status == "APROVADO",
+            Certificado.prestador_id.in_(prestador_ids),
+        )
+    )
+    return {(prestador_id, categoria_id) for prestador_id, categoria_id in rows.all() if (prestador_id, categoria_id) in pares}
+
+
+async def _servicos_resposta(db: AsyncSession, servicos: list[Servico]) -> list[dict]:
+    aprovados = await _aprovados_na_pagina(db, servicos)
+    return [
+        _service_to_dict(servico, (servico.prestador_id, servico.categoria_id) in aprovados)
+        for servico in servicos
+    ]
 
 
 @router.get("")
@@ -56,7 +83,7 @@ async def list_services(
     next_cursor = page[-1].criado_em.isoformat() if has_more and page else None
 
     return success_response(
-        [_service_to_dict(s) for s in page],
+        await _servicos_resposta(db, page),
         meta={"has_more": has_more, "next_cursor": next_cursor},
     )
 
@@ -67,7 +94,7 @@ async def get_service(service_id: str, db: AsyncSession = Depends(get_db)):
     svc = result.scalar_one_or_none()
     if not svc:
         return error_response("NOT_FOUND", "Serviço não encontrado", status_code=404)
-    return success_response(_service_to_dict(svc))
+    return success_response((await _servicos_resposta(db, [svc]))[0])
 
 
 @router.post("", status_code=201)
@@ -114,7 +141,7 @@ async def create_service(
     prestador.total_servicos = (prestador.total_servicos or 0) + 1
     await db.commit()
     await db.refresh(svc)
-    return success_response(_service_to_dict(svc), status_code=201)
+    return success_response((await _servicos_resposta(db, [svc]))[0], status_code=201)
 
 
 @router.put("/{service_id}")
@@ -140,7 +167,7 @@ async def update_service(
 
     await db.commit()
     await db.refresh(svc)
-    return success_response(_service_to_dict(svc))
+    return success_response((await _servicos_resposta(db, [svc]))[0])
 
 
 @router.delete("/{service_id}")

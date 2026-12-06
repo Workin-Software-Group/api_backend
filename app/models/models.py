@@ -104,6 +104,9 @@ class Prestador(Base):
     )
     bloqueios = relationship("BloqueioAgenda", back_populates="prestador", cascade="all, delete-orphan")
     categorias = relationship("Categoria", secondary=prestador_categorias)
+    certificados = relationship(
+        "Certificado", back_populates="prestador", cascade="all, delete-orphan"
+    )
 
 
 class Categoria(Base):
@@ -114,6 +117,7 @@ class Categoria(Base):
 
     servicos = relationship("Servico", back_populates="categoria")
     solicitacoes = relationship("Solicitacao", back_populates="categoria")
+    certificados = relationship("Certificado", back_populates="categoria")
 
 
 class Servico(Base):
@@ -141,6 +145,30 @@ class PortfolioMidia(Base):
     criado_em = Column(DateTime, default=func.now())
 
     prestador = relationship("Prestador", back_populates="portfolio_midias")
+
+
+class Certificado(Base):
+    __tablename__ = "certificados"
+    id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
+    prestador_id = Column(
+        UUID(as_uuid=False), ForeignKey("prestadores.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    categoria_id = Column(UUID(as_uuid=False), ForeignKey("categorias.id"), nullable=False, index=True)
+    # Caminho no bucket privado `kyc`. O link assinado só sai para o dono ou o admin.
+    arquivo_url = Column(Text, nullable=False)
+    status = Column(
+        String(20),
+        CheckConstraint("status IN ('PENDENTE','APROVADO','RECUSADO','SUBSTITUIDO')"),
+        nullable=False,
+        default="PENDENTE",
+    )
+    motivo_recusa = Column(Text)
+    revisado_por = Column(UUID(as_uuid=False), ForeignKey("usuarios.id"), nullable=True)
+    revisado_em = Column(DateTime)
+    criado_em = Column(DateTime, default=func.now())
+
+    prestador = relationship("Prestador", back_populates="certificados")
+    categoria = relationship("Categoria", back_populates="certificados")
 
 
 class Solicitacao(Base):
@@ -420,6 +448,32 @@ class Denuncia(Base):
     criado_em = Column(DateTime, default=func.now())
 
 
+class RevisaoFoto(Base):
+    """Fila de moderação das fotos que o usuário publica (perfil e capa do prestador).
+
+    A foto vale na hora; a revisão é posterior. Recusar remove a foto do perfil e avisa o
+    usuário. Uma troca nova antes da revisão marca a anterior como SUBSTITUIDA, para a fila
+    mostrar só o que está publicado.
+    """
+    __tablename__ = "revisoes_foto"
+    __table_args__ = (
+        CheckConstraint("tipo IN ('PERFIL','CAPA')", name="ck_revisoes_foto_tipo"),
+        CheckConstraint(
+            "status IN ('PENDENTE','APROVADA','RECUSADA','SUBSTITUIDA')", name="ck_revisoes_foto_status"
+        ),
+    )
+    id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
+    usuario_id = Column(UUID(as_uuid=False), ForeignKey("usuarios.id"), nullable=False, index=True)
+    prestador_id = Column(UUID(as_uuid=False), ForeignKey("prestadores.id"), nullable=True)
+    tipo = Column(String(10), nullable=False)
+    foto = Column(Text, nullable=False)
+    status = Column(String(20), nullable=False, default="PENDENTE")
+    motivo = Column(Text)
+    revisado_por = Column(UUID(as_uuid=False), ForeignKey("usuarios.id"), nullable=True)
+    revisado_em = Column(DateTime)
+    criado_em = Column(DateTime, default=func.now(), index=True)
+
+
 class Disputa(Base):
     __tablename__ = "disputas"
     id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
@@ -466,7 +520,7 @@ class Notificacao(Base):
             "'NOVA_MENSAGEM','OS_AGENDADA','OS_EM_ANDAMENTO','OS_CONCLUIDA','PAGAMENTO_RECEBIDO',"
             "'PAGAMENTO_LIBERADO','NOVA_AVALIACAO','DISPUTA_ABERTA','DISPUTA_RESOLVIDA',"
             "'KYC_APROVADO','KYC_RECUSADO','NOVA_SOLICITACAO','SOLICITACAO_CANCELADA','OS_CANCELADA',"
-            "'AVISO_ADMIN')"
+            "'AVISO_ADMIN','CERTIFICADO_APROVADO','CERTIFICADO_RECUSADO')"
         ),
         nullable=False,
     )
