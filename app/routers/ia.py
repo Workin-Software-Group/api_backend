@@ -1,16 +1,21 @@
 import hmac
 
 from fastapi import APIRouter, Depends, Header
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.localizacao import consulta_usuarios_no_local, escolher_endereco_principal
+from app.core.localizacao import consulta_usuarios_no_local, escolher_endereco_principal, fold
 from app.core.responses import error_response
-from app.models.models import Categoria, Conversation, Prestador, Servico, Usuario
+from app.models.models import Certificado, Conversation, Prestador, Servico, Usuario
 from app.schemas.ia import ConversationMessageRequest, SearchContextRequest
+
+_LIMITE_CANDIDATOS = 30
+_LIMITE_RESPOSTA = 8
+_BIO_MAX = 400
+_SEM_COMPATIVEL = "Nenhum prestador verificado compativel com essa busca."
 
 router = APIRouter()
 
@@ -34,8 +39,122 @@ def _local_do_prestador(provider: Prestador) -> tuple[str | None, str | None]:
     return endereco.cidade, endereco.estado
 
 
+def _termos_da_busca(message: str) -> list[str]:
+    termos = []
+    for parte in message.strip().split():
+        bruto = "".join(caractere for caractere in parte if caractere.isalnum())
+        if len(bruto) <= 2:
+            continue
+        termo = fold(bruto)
+        if termo and termo not in termos:
+            termos.append(termo)
+        if len(termos) == 8:
+            break
+    return termos
+
+
+def _contem(texto: str | None, termo: str) -> bool:
+    return termo in fold(texto)
+
+
+def _servicos_ativos(provider: Prestador) -> list:
+    return [service for service in provider.servicos if service.is_ativo]
+
+
+def _pontuar_prestador(provider: Prestador, termos: list[str]) -> int:
+    if not termos:
+        return 0
+    servicos = _servicos_ativos(provider)
+    nome = provider.usuario.nome if provider.usuario else ""
+    pontos = 0
+    for termo in termos:
+        if _contem(provider.descricao, termo):
+            pontos += 3
+        if any(_contem(service.descricao, termo) for service in servicos):
+            pontos += 3
+        if any(_contem(service.titulo, termo) for service in servicos):
+            pontos += 1
+        if any(
+            service.categoria and _contem(service.categoria.nome, termo) for service in servicos
+        ):
+            pontos += 1
+        if _contem(nome, termo):
+            pontos += 1
+    return pontos
+
+
+def _ordenar_prestadores(providers: list[Prestador], termos: list[str]) -> list[Prestador]:
+    if not termos:
+        return list(providers)[:_LIMITE_RESPOSTA]
+    pontuados = [
+        (provider, _pontuar_prestador(provider, termos))
+        for provider in providers
+    ]
+    compativeis = [item for item in pontuados if item[1] > 0]
+    compativeis.sort(
+        key=lambda item: (
+            item[1],
+            float(item[0].avaliacao or 0),
+            item[0].total_avaliacoes or 0,
+        ),
+        reverse=True,
+    )
+    return [provider for provider, _pontos in compativeis[:_LIMITE_RESPOSTA]]
+
+
+def _bio_resumida(provider: Prestador) -> str:
+    texto = " ".join((provider.descricao or "").split())
+    if not texto:
+        return "nao informada"
+    if len(texto) <= _BIO_MAX:
+        return texto
+    return texto[:_BIO_MAX].rstrip() + "..."
+
+
+def _cidades_de_atuacao(provider: Prestador) -> str:
+    enderecos = list(provider.usuario.enderecos) if provider.usuario else []
+    principal = escolher_endereco_principal(enderecos)
+    if principal is None:
+        return "nao informada"
+    local = ", ".join(parte for parte in (principal.cidade, principal.estado) if parte)
+    return local or "nao informada"
+
+
+def _nomes_certificados(provider: Prestador) -> list[str]:
+    return sorted(
+        {
+            certificado.categoria.nome
+            for certificado in provider.certificados
+            if certificado.status == "APROVADO"
+            and certificado.categoria
+            and certificado.categoria.nome
+        }
+    )
+
+
+def _certificados_aprovados(provider: Prestador) -> str:
+    nomes = _nomes_certificados(provider)
+    if not nomes:
+        return "sem certificado aprovado"
+    return ", ".join(nomes)
+
+
+def _areas_payload(provider: Prestador) -> list[dict]:
+    enderecos = list(provider.usuario.enderecos) if provider.usuario else []
+    principal = escolher_endereco_principal(enderecos)
+    if principal is None or (not principal.cidade and not principal.estado):
+        return []
+    return [
+        {
+            "cidade": principal.cidade,
+            "estado": principal.estado,
+            "is_principal": True,
+        }
+    ]
+
+
 def _provider_line(provider: Prestador) -> str:
-    services = [service for service in provider.servicos if service.is_ativo]
+    services = _servicos_ativos(provider)
     categories = sorted(
         {
             service.categoria.nome
@@ -46,14 +165,14 @@ def _provider_line(provider: Prestador) -> str:
     prices = [float(service.preco_base) for service in services if service.preco_base is not None]
     service_titles = [service.titulo for service in services[:3] if service.titulo]
     price_text = f"R$ {min(prices):.2f}" if prices else "nao informado"
-    cidade, estado = _local_do_prestador(provider)
-    local = ", ".join(parte for parte in (cidade, estado) if parte) or "nao informado"
 
     return (
         f"- {provider.usuario.nome if provider.usuario else 'Prestador'} | "
-        f"local: {local} | "
+        f"cidades: {_cidades_de_atuacao(provider)} | "
+        f"bio: {_bio_resumida(provider)} | "
         f"categorias: {', '.join(categories) or 'nao informado'} | "
         f"servicos: {', '.join(service_titles) or 'nao informado'} | "
+        f"certificados: {_certificados_aprovados(provider)} | "
         f"avaliacao: {float(provider.avaliacao or 0):.1f} "
         f"({provider.total_avaliacoes or 0} avaliacoes) | "
         f"preco a partir de: {price_text}"
@@ -90,6 +209,8 @@ def _provider_payload(provider: Prestador) -> dict:
         "tempo_resposta_minutos": provider.tempo_resposta_minutos or 0,
         "is_ativo": provider.is_ativo,
         "categorias": categories,
+        "certificados": [{"categoria": nome} for nome in _nomes_certificados(provider)],
+        "areas": _areas_payload(provider),
         "preco_from": min(prices) if prices else None,
         "cidade": cidade,
         "estado": estado,
@@ -108,49 +229,39 @@ async def search_context(
     if auth_error:
         return auth_error
 
-    terms = [term for term in body.message.strip().split() if len(term) > 2]
-    filters = []
-    for term in terms[:8]:
-        like = f"%{term}%"
-        filters.append(Usuario.nome.ilike(like))
-        filters.append(Prestador.descricao.ilike(like))
-        filters.append(Servico.titulo.ilike(like))
-        filters.append(Servico.descricao.ilike(like))
-        filters.append(Categoria.nome.ilike(like))
+    filtro_local = consulta_usuarios_no_local(body.estado, body.cidade)
+    if isinstance(filtro_local, str):
+        return {"context": _SEM_COMPATIVEL, "providers": []}
 
     query = (
         select(Prestador)
         .join(Prestador.usuario)
         .join(Prestador.servicos)
-        .outerjoin(Servico.categoria)
-        .where(Prestador.is_ativo == True, Servico.is_ativo == True)
+        .where(
+            Prestador.is_ativo == True,
+            Servico.is_ativo == True,
+            Usuario.is_ativo == True,
+            Usuario.is_verificado == True,
+        )
         .options(
             selectinload(Prestador.usuario).selectinload(Usuario.enderecos),
             selectinload(Prestador.servicos).selectinload(Servico.categoria),
+            selectinload(Prestador.certificados).selectinload(Certificado.categoria),
         )
         .order_by(Prestador.avaliacao.desc(), Prestador.total_avaliacoes.desc())
-        .limit(8)
+        .limit(_LIMITE_CANDIDATOS)
     )
-    if filters:
-        query = query.where(or_(*filters))
-
-    filtro_local = consulta_usuarios_no_local(body.estado, body.cidade)
-    if isinstance(filtro_local, str):
-        return {
-            "context": "Nenhum prestador real encontrado para essa busca.",
-            "providers": [],
-        }
     if filtro_local is not None:
         query = query.where(Prestador.usuario_id.in_(filtro_local))
 
     result = await db.execute(query)
-    providers = result.unique().scalars().all()
+    providers = _ordenar_prestadores(
+        list(result.unique().scalars().all()),
+        _termos_da_busca(body.message),
+    )
 
     if not providers:
-        return {
-            "context": "Nenhum prestador real encontrado para essa busca.",
-            "providers": [],
-        }
+        return {"context": _SEM_COMPATIVEL, "providers": []}
 
     context = "Prestadores reais encontrados no Workin:\n" + "\n".join(
         _provider_line(provider) for provider in providers
