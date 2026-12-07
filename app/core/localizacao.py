@@ -132,12 +132,8 @@ def condicoes_endereco(estado: str | None, cidade: str | None, *, principal: boo
 
 
 def consulta_usuarios_no_local(estado: str | None, cidade: str | None):
-    """Usuários com qualquer endereço na UF ou cidade.
-
-    A área principal continua sendo a referência do cadastro. As demais
-    áreas de atuação também entram na busca.
-    """
-    condicoes = condicoes_endereco(estado, cidade, principal=False)
+    """Usuários cujo endereço principal fica na UF ou cidade da busca."""
+    condicoes = condicoes_endereco(estado, cidade, principal=True)
     if condicoes is None or condicoes == "invalido":
         return condicoes
     return select(Endereco.usuario_id).where(*condicoes)
