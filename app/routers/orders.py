@@ -20,6 +20,7 @@ from app.core.responses import success_response, error_response
 from app.services import escrow
 from app.services import payment as payment_service
 from app.services.notifications import notify
+from app.services.schedule import check_order_schedule, intervalo_atendimento
 
 router = APIRouter()
 
@@ -55,6 +56,12 @@ def _order_to_dict(o: OrdemServico) -> dict:
         "status": o.status,
         "valor_final": float(o.valor_final) if o.valor_final else None,
         "data_agendada": o.data_agendada.isoformat() if o.data_agendada else None,
+        "data_atendimento": solicitacao.data_atendimento.isoformat() if solicitacao and solicitacao.data_atendimento else None,
+        "hora_atendimento": solicitacao.hora_atendimento.strftime("%H:%M") if solicitacao and solicitacao.hora_atendimento else None,
+        "inicio_atendimento": (
+            intervalo_atendimento(solicitacao.data_atendimento, solicitacao.hora_atendimento)[0].isoformat()
+            if solicitacao and solicitacao.data_atendimento else None
+        ),
         "data_inicio": o.data_inicio.isoformat() if o.data_inicio else None,
         "data_fim": o.data_fim.isoformat() if o.data_fim else None,
         "cliente_id": o.cliente_id,
@@ -194,6 +201,7 @@ async def schedule_order(
     if data_agendada <= datetime.utcnow():
         return error_response("INVALID_DATE", "Escolha uma data futura", field="data_agendada", status_code=400)
 
+    await check_order_schedule(db, order, data_agendada)
     pago = order.status in ("PAGAMENTO_CONFIRMADO", "AGENDADO")
     order.data_agendada = data_agendada
     order.status = "AGENDADO" if pago else "AGUARDANDO_PAGAMENTO"

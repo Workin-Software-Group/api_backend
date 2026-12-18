@@ -5,6 +5,7 @@ from sqlalchemy.orm import selectinload
 from typing import Optional
 from datetime import datetime
 from app.core.database import get_db
+from app.core.datas import BR_TZ
 from app.core.dependencies import get_current_user
 from app.core.config import settings
 from app.models.models import (
@@ -13,6 +14,7 @@ from app.models.models import (
 from app.schemas.proposals import ProposalCreate, CounterProposalCreate
 from app.core.responses import success_response, error_response, kyc_pendente
 from app.services.notifications import notify, prestador_usuario_id
+from app.services.schedule import check_request_availability
 router = APIRouter()
 
 
@@ -43,6 +45,8 @@ def _proposta_to_dict(p: Proposta, sol: Optional[Solicitacao] = None) -> dict:
             "titulo": sol.titulo,
             "status": sol.status,
             "urgencia": sol.urgencia,
+            "data_atendimento": sol.data_atendimento.isoformat() if sol.data_atendimento else None,
+            "hora_atendimento": sol.hora_atendimento.strftime("%H:%M") if sol.hora_atendimento else None,
             "cliente_nome": sol.cliente.nome if sol.cliente else None,
         }
         if sol
@@ -52,6 +56,16 @@ def _proposta_to_dict(p: Proposta, sol: Optional[Solicitacao] = None) -> dict:
 
 def _gerar_codigo_os(ano: int, seq: int) -> str:
     return f"OS-{ano}-{seq:05d}"
+
+
+async def _resposta_proposta_criada(db: AsyncSession, proposta_id: str):
+    proposta = await db.scalar(
+        select(Proposta).where(Proposta.id == proposta_id).options(
+            selectinload(Proposta.prestador).selectinload(Prestador.usuario),
+            selectinload(Proposta.solicitacao).selectinload(Solicitacao.cliente),
+        )
+    )
+    return success_response(_proposta_to_dict(proposta, proposta.solicitacao), status_code=201)
 
 
 @router.post("", status_code=201)
@@ -83,6 +97,12 @@ async def create_proposal(
         return error_response("INVALID_STATUS", "Solicitação não aceita propostas", status_code=400)
     if sol.prestador_id and sol.prestador_id != prestador.id:
         return error_response("FORBIDDEN", "Solicitação direcionada a outro prestador", status_code=403)
+    if sol.cliente_id == current_user.id:
+        return error_response("FORBIDDEN", "Você não pode propor na própria solicitação", status_code=403)
+    await check_request_availability(
+        db, sol.data_atendimento, sol.hora_atendimento,
+        cliente_id=sol.cliente_id, prestador_id=prestador.id,
+    )
 
     # Check for existing active proposal from this provider
     existing = await db.execute(
@@ -99,7 +119,10 @@ async def create_proposal(
         solicitacao_id=body.solicitacao_id,
         prestador_id=prestador.id,
         valor=body.valor,
-        prazo_dias=body.prazo_dias,
+        prazo_dias=(
+            (sol.data_atendimento - datetime.now(BR_TZ).date()).days
+            if sol.data_atendimento else body.prazo_dias
+        ),
         mensagem=body.mensagem,
         status="ENVIADA",
         rodada_negociacao=1,
@@ -112,8 +135,7 @@ async def create_proposal(
         "solicitacao_cliente", sol.id,
     )
     await db.commit()
-    await db.refresh(proposta)
-    return success_response(_proposta_to_dict(proposta), status_code=201)
+    return await _resposta_proposta_criada(db, proposta.id)
 
 
 @router.post("/{proposal_id}/counter")
@@ -149,6 +171,10 @@ async def counter_proposal(
     if not is_client and not is_provider:
         return error_response("FORBIDDEN", "Acesso negado", status_code=403)
 
+    await check_request_availability(
+        db, sol.data_atendimento, sol.hora_atendimento,
+        cliente_id=sol.cliente_id, prestador_id=proposta.prestador_id,
+    )
     proposta.status = "CANCELADA"
 
     nova_proposta = Proposta(
@@ -157,7 +183,10 @@ async def counter_proposal(
         proposta_pai_id=proposta.id,
         rodada_negociacao=proposta.rodada_negociacao + 1,
         valor=body.valor,
-        prazo_dias=body.prazo_dias or proposta.prazo_dias,
+        prazo_dias=(
+            (sol.data_atendimento - datetime.now(BR_TZ).date()).days
+            if sol.data_atendimento else body.prazo_dias or proposta.prazo_dias
+        ),
         mensagem=body.mensagem,
         status="CONTRAPROPOSTA",
     )
@@ -175,8 +204,7 @@ async def counter_proposal(
             "solicitacao_cliente", sol.id,
         )
     await db.commit()
-    await db.refresh(nova_proposta)
-    return success_response(_proposta_to_dict(nova_proposta), status_code=201)
+    return await _resposta_proposta_criada(db, nova_proposta.id)
 
 
 @router.get("")
@@ -243,7 +271,11 @@ async def get_proposal_history(
     if not proposta:
         return error_response("NOT_FOUND", "Proposta não encontrada", status_code=404)
 
-    sol_result = await db.execute(select(Solicitacao).where(Solicitacao.id == proposta.solicitacao_id))
+    sol_result = await db.execute(
+        select(Solicitacao)
+        .where(Solicitacao.id == proposta.solicitacao_id)
+        .options(selectinload(Solicitacao.cliente))
+    )
     sol = sol_result.scalar_one_or_none()
 
     pres_result = await db.execute(select(Prestador).where(Prestador.usuario_id == current_user.id))
@@ -258,7 +290,7 @@ async def get_proposal_history(
     history = []
     current = proposta
     while current:
-        history.append(_proposta_to_dict(current))
+        history.append(_proposta_to_dict(current, sol))
         if current.proposta_pai_id:
             pai_result = await db.execute(
                 select(Proposta)
@@ -312,6 +344,10 @@ async def accept_proposal(
     if proposta.status not in ("ENVIADA", "CONTRAPROPOSTA"):
         return error_response("INVALID_STATUS", "Proposta não pode ser aceita", status_code=400)
 
+    await check_request_availability(
+        db, sol.data_atendimento, sol.hora_atendimento,
+        cliente_id=sol.cliente_id, prestador_id=proposta.prestador_id,
+    )
     # Atomic: accept proposal, close others, create OS
     proposta.status = "ACEITA"
     sol.status = "FECHADA"

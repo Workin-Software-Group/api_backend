@@ -35,6 +35,7 @@ from app.services import escrow
 from app.services import payment as payment_service
 from app.services.admin import iso, log_admin_action, money, notify, paginate
 from app.services.order_lifecycle import confirm_order_payment
+from app.services.schedule import check_order_schedule
 
 router = APIRouter()
 
@@ -282,7 +283,9 @@ async def reschedule_order(
         return error_response("INVALID_STATUS", "Ordem não pode ser reagendada neste status", status_code=400)
 
     antes = {"status": order.status, "data_agendada": order.data_agendada}
-    order.data_agendada = para_utc(body.data_agendada)
+    data_agendada = para_utc(body.data_agendada)
+    await check_order_schedule(db, order, data_agendada)
+    order.data_agendada = data_agendada
     order.lembrete_pagamento_em = None
     # Só fica AGENDADO depois de pago; sem pagamento, a data aguarda o Pix do cliente.
     order.status = "AGENDADO" if order.status in ("PAGAMENTO_CONFIRMADO", "AGENDADO") else "AGUARDANDO_PAGAMENTO"

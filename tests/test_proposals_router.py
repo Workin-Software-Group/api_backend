@@ -24,7 +24,7 @@ class ProposalsRouterTests(unittest.IsolatedAsyncioTestCase):
 
         response = await proposals.accept_proposal(
             "proposal-id",
-            current_user=SimpleNamespace(id="user-id"),
+            current_user=SimpleNamespace(id="user-id", is_verificado=True),
             db=db,
         )
 

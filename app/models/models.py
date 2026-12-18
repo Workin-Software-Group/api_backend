@@ -2,7 +2,7 @@ import uuid
 import enum 
 from datetime import datetime
 from sqlalchemy import (
-    Column, String, Boolean, Text, Integer, Numeric, DateTime,
+    Column, String, Boolean, Text, Integer, Numeric, Date, DateTime,
     ForeignKey, UniqueConstraint, CheckConstraint, Time, JSON, Index, Table, Enum
 )
 from sqlalchemy.dialects.postgresql import UUID
@@ -188,6 +188,8 @@ class Solicitacao(Base):
         default="ABERTA",
     )
     criado_em = Column(DateTime, default=func.now())
+    data_atendimento = Column(Date)
+    hora_atendimento = Column(Time)
 
     cliente = relationship("Usuario", foreign_keys=[cliente_id])
     categoria = relationship("Categoria", back_populates="solicitacoes")
@@ -427,9 +429,13 @@ class BloqueioAgenda(Base):
     __tablename__ = "bloqueios_agenda"
     id = Column(UUID(as_uuid=False), primary_key=True, default=gen_uuid)
     prestador_id = Column(UUID(as_uuid=False), ForeignKey("prestadores.id"))
+    cliente_id = Column(UUID(as_uuid=False), ForeignKey("usuarios.id", ondelete="CASCADE"), index=True)
     inicio = Column(DateTime)
     fim = Column(DateTime)
     motivo = Column(Text)
+    titulo = Column(String(120))
+    local = Column(String(250))
+    dia_inteiro = Column(Boolean, nullable=False, default=False, server_default="false")
 
     prestador = relationship("Prestador", back_populates="bloqueios")
 
