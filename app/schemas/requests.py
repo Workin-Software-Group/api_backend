@@ -1,3 +1,4 @@
+from datetime import date, time
 from pydantic import BaseModel
 from typing import List, Optional
 from enum import Enum
@@ -24,7 +25,8 @@ class RequestCreate(BaseModel):
     urgencia: Urgencia
     prestador_id: Optional[str] = None
     fotos: List[str] = []
-
+    data_atendimento: date | None = None
+    hora_atendimento: time | None = None
 
 class RequestResponse(BaseModel):
     id: str

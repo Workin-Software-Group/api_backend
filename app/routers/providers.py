@@ -9,7 +9,7 @@ from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.core.localizacao import escolher_endereco_principal, consulta_usuarios_no_local
 from app.core.responses import error_response, success_response
-from app.models.models import Categoria, Certificado, Prestador, Servico, Usuario
+from app.models.models import Categoria, Certificado, OrdemServico, Prestador, Proposta, Servico, Usuario
 from app.schemas.providers import UpdateProviderRequest
 from app.services import photo_review, storage
 
@@ -177,6 +177,35 @@ def _provider_options():
     )
 
 
+async def _desempenho_prestador(db: AsyncSession, prestador_id: str) -> dict:
+    servicos_concluidos = (
+        select(func.count())
+        .select_from(OrdemServico)
+        .where(
+            OrdemServico.prestador_id == prestador_id,
+            OrdemServico.status.in_(("CONCLUIDO", "FINALIZADO")),
+        )
+        .scalar_subquery()
+    )
+    result = await db.execute(
+        select(
+            servicos_concluidos,
+            func.count().filter(Proposta.status == "ACEITA"),
+            func.count(),
+        )
+        .select_from(Proposta)
+        .where(
+            Proposta.prestador_id == prestador_id,
+            Proposta.status.in_(("ACEITA", "RECUSADA")),
+        )
+    )
+    concluidos, aceitas, decididas = result.one()
+    return {
+        "servicos_concluidos": concluidos,
+        "taxa_aceite": round(100 * aceitas / decididas, 1) if decididas else None,
+    }
+
+
 @router.get("/me")
 async def get_my_provider_profile(
     current_user: Usuario = Depends(get_current_user),
@@ -194,7 +223,10 @@ async def get_my_provider_profile(
     if not prestador:
         return error_response("NOT_FOUND", "Perfil de prestador não encontrado", status_code=404)
 
-    return success_response(_prestador_to_dict(prestador))
+    return success_response({
+        **_prestador_to_dict(prestador),
+        "desempenho": await _desempenho_prestador(db, prestador.id),
+    })
 
 
 @router.put("/me")

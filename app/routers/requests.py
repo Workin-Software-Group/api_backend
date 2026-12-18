@@ -1,4 +1,5 @@
 from typing import Optional
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Query, UploadFile
 from sqlalchemy import func, or_, select
@@ -9,7 +10,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.core.localizacao import condicoes_endereco
-from app.core.responses import error_response, kyc_pendente, success_response
+from app.core.responses import AppError, error_response, kyc_pendente, success_response
 from app.models.models import (
     Categoria,
     Endereco,
@@ -22,6 +23,7 @@ from app.models.models import (
 from app.schemas.requests import RequestCreate
 from app.services import storage
 from app.services.notifications import notify
+from app.services.schedule import check_request_availability
 
 router = APIRouter()
 
@@ -81,6 +83,8 @@ def _request_to_dict(
         "cliente_id": s.cliente_id,
         "fotos": [fotos_urls[f.url] for f in s.fotos if f.url in fotos_urls],
         "criado_em": s.criado_em.isoformat() if s.criado_em else None,
+        "data_atendimento": s.data_atendimento.isoformat() if s.data_atendimento else None,
+        "hora_atendimento": s.hora_atendimento.strftime("%H:%M") if s.hora_atendimento else None,
         "cliente": {
             "id": s.cliente.id,
             "nome": s.cliente.nome,
@@ -184,6 +188,9 @@ async def create_request(
         if not alvo or alvo.usuario_id == current_user.id:
             return error_response("NOT_FOUND", "Prestador não encontrado", field="prestador_id", status_code=404)
 
+    await check_request_availability(
+        db, body.data_atendimento, body.hora_atendimento, cliente_id=current_user.id,
+    )
     solicitacao = Solicitacao(
         cliente_id=current_user.id,
         categoria_id=body.categoria_id,
@@ -194,6 +201,8 @@ async def create_request(
         fotos=[SolicitacaoFoto(url=p) for p in fotos_paths],
         urgencia=body.urgencia.value,
         status="ABERTA",
+        data_atendimento=body.data_atendimento,
+        hora_atendimento=body.hora_atendimento,
     )
     db.add(solicitacao)
     await db.flush()  # gera solicitacao.id para as notificações
@@ -319,6 +328,37 @@ async def list_available_requests(
         await _serializar(page, current_user),
         meta={"has_more": has_more, "next_cursor": next_cursor},
     )
+
+
+@router.get("/{request_id}/schedule-check")
+async def check_request_schedule(
+    request_id: UUID,
+    current_user: Usuario = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    prestador = current_user.prestador
+    if current_user.tipo_usuario not in ("PRESTADOR", "AMBOS") or not prestador:
+        return error_response("FORBIDDEN", "Apenas prestadores podem verificar a agenda da proposta", status_code=403)
+    sol = await db.scalar(
+        select(Solicitacao).where(
+            Solicitacao.id == str(request_id),
+            Solicitacao.cliente_id != current_user.id,
+            Solicitacao.status.in_(("ABERTA", "EM_NEGOCIACAO")),
+            _visivel_para(current_user),
+        )
+    )
+    if not sol:
+        return error_response("NOT_FOUND", "Solicitação não disponível para proposta", status_code=404)
+    try:
+        await check_request_availability(
+            db, sol.data_atendimento, sol.hora_atendimento,
+            cliente_id=sol.cliente_id, prestador_id=prestador.id,
+        )
+    except AppError as exc:
+        if exc.error_code not in ("SCHEDULE_CONFLICT", "INVALID_REQUEST_DATE", "INVALID_REQUEST_TIME"):
+            raise
+        return success_response({"disponivel": False, "mensagem": exc.error_message})
+    return success_response({"disponivel": True})
 
 
 @router.get("/{request_id}")
